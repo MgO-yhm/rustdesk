@@ -103,6 +103,27 @@ class _RemotePageState extends State<RemotePage> with WidgetsBindingObserver {
   final FocusNode _mobileFocusNode = FocusNode();
   final FocusNode _physicalFocusNode = FocusNode();
   var _showEdit = false; // use soft keyboard
+  static const _pointerCaptureChannel = MethodChannel('pointer_capture');
+
+  void _setAndroidPointerCapture(bool enabled) {
+    if (!isAndroid) return;
+    _pointerCaptureChannel
+        .invokeMethod('set_pointer_capture', enabled)
+        .catchError((_) {});
+  }
+
+  void _syncAndroidPointerCapture() {
+    if (!isAndroid) return;
+    final shouldCapture = mounted &&
+        !_showBar &&
+        !_showEdit &&
+        !_showGestureHelp &&
+        gFFI.ffiModel.pi.isSet.value &&
+        gFFI.ffiModel.waitForFirstImage.isFalse &&
+        gFFI.ffiModel.keyboard &&
+        !gFFI.ffiModel.viewOnly;
+    _setAndroidPointerCapture(shouldCapture);
+  }
 
   Worker? _waylandKeyboardGateWorker;
   bool _waylandKeyboardGateInitialized = false;
@@ -139,6 +160,14 @@ class _RemotePageState extends State<RemotePage> with WidgetsBindingObserver {
     _physicalFocusNode.requestFocus();
     HardwareKeyboard.instance.addHandler(_handleLocalKeyEvent);
     gFFI.inputModel.listenToMouse(true);
+    if (isAndroid) {
+      _pointerCaptureChannel.setMethodCallHandler((call) async {
+        if (call.method == 'pointer_event' && call.arguments is Map) {
+          await gFFI.inputModel
+              .handleAndroidCapturedPointer(call.arguments as Map);
+        }
+      });
+    }
     gFFI.qualityMonitorModel.checkShowQualityMonitor(sessionId);
     keyboardSubscription =
         keyboardVisibilityController.onChange.listen(onSoftKeyboardChanged);
@@ -165,6 +194,7 @@ class _RemotePageState extends State<RemotePage> with WidgetsBindingObserver {
         registerSessionShortcutActions(gFFI);
         _registerMobileChatShortcut();
         registerToolbarShortcuts(context, widget.id, gFFI);
+        _syncAndroidPointerCapture();
       }
     });
     WidgetsBinding.instance.addObserver(this);
@@ -186,6 +216,10 @@ class _RemotePageState extends State<RemotePage> with WidgetsBindingObserver {
 
   @override
   Future<void> dispose() async {
+    _setAndroidPointerCapture(false);
+    if (isAndroid) {
+      _pointerCaptureChannel.setMethodCallHandler(null);
+    }
     HardwareKeyboard.instance.removeHandler(_handleLocalKeyEvent);
     WidgetsBinding.instance.removeObserver(this);
     // Close the session up-front. `gFFI.close()` below only calls `sessionClose`
@@ -227,6 +261,10 @@ class _RemotePageState extends State<RemotePage> with WidgetsBindingObserver {
   void didChangeAppLifecycleState(AppLifecycleState state) {
     if (state == AppLifecycleState.resumed) {
       trySyncClipboard();
+      _syncAndroidPointerCapture();
+    } else if (state == AppLifecycleState.paused ||
+        state == AppLifecycleState.inactive) {
+      _setAndroidPointerCapture(false);
     }
   }
 
@@ -528,6 +566,7 @@ class _RemotePageState extends State<RemotePage> with WidgetsBindingObserver {
                         _showBar = !_showBar;
                       }
                     });
+                    _syncAndroidPointerCapture();
                   }),
           bottomNavigationBar: Obx(() => Stack(
                 alignment: Alignment.bottomCenter,
@@ -566,12 +605,10 @@ class _RemotePageState extends State<RemotePage> with WidgetsBindingObserver {
                               }
                               return Container(
                                 color: MyTheme.canvasColor,
-                                child: inputModel.isPhysicalMouse.value
-                                    ? getBodyForMobile()
-                                    : RawTouchGestureDetectorRegion(
-                                        child: getBodyForMobile(),
-                                        ffi: gFFI,
-                                      ),
+                                child: RawTouchGestureDetectorRegion(
+                                  child: getBodyForMobile(),
+                                  ffi: gFFI,
+                                ),
                               );
                             }),
                           ),
@@ -694,6 +731,7 @@ class _RemotePageState extends State<RemotePage> with WidgetsBindingObserver {
                     ? null
                     : () {
                         setState(() => _showBar = !_showBar);
+                        _syncAndroidPointerCapture();
                       },
               )),
         ],

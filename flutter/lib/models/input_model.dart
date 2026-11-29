@@ -1601,10 +1601,79 @@ class InputModel {
     _relativeMouse.onWindowFocus();
   }
 
+  bool _isExternalPointer(ui.PointerDeviceKind kind) =>
+      kind == ui.PointerDeviceKind.mouse ||
+      kind == ui.PointerDeviceKind.trackpad;
+
+  MouseButtons? _parseMouseButton(String? name) {
+    switch (name) {
+      case 'left':
+        return MouseButtons.left;
+      case 'right':
+        return MouseButtons.right;
+      case 'wheel':
+        return MouseButtons.wheel;
+      case 'back':
+        return MouseButtons.back;
+      case 'forward':
+        return MouseButtons.forward;
+      default:
+        return null;
+    }
+  }
+
+  Future<void> handleAndroidCapturedPointer(Map<dynamic, dynamic> evt) async {
+    if (isViewOnly || isViewCamera || !keyboardPerm) return;
+    final type = evt['type'] as String?;
+    if (type == null) return;
+    if (!isPhysicalMouse.value) {
+      isPhysicalMouse.value = true;
+    }
+    switch (type) {
+      case 'move':
+        final dx = (evt['dx'] as num?)?.toDouble() ?? 0.0;
+        final dy = (evt['dy'] as num?)?.toDouble() ?? 0.0;
+        if (dx == 0.0 && dy == 0.0) return;
+        if (relativeMouseMode.value) {
+          await sendMobileRelativeMouseMove(dx, dy);
+        } else {
+          await parent.target?.cursorModel
+              .updatePan(Offset(dx, dy), Offset.zero, false);
+        }
+        break;
+      case 'button':
+        final action = evt['action'] as String?;
+        final btn = _parseMouseButton(evt['button'] as String?);
+        if (btn != null && (action == 'down' || action == 'up')) {
+          await sendMouse(action!, btn);
+        }
+        break;
+      case 'tap':
+        final btn = _parseMouseButton(evt['button'] as String?);
+        if (btn != null) {
+          await tap(btn);
+        }
+        break;
+      case 'scroll':
+        final dx = ((evt['dx'] as num?)?.toDouble() ?? 0.0).round();
+        final dy = ((evt['dy'] as num?)?.toDouble() ?? 0.0).round();
+        if (dx != 0 || dy != 0) {
+          bind.sessionSendMouse(
+              sessionId: sessionId,
+              msg: json.encode(modify({
+                'type': 'wheel',
+                'x': '$dx',
+                'y': '$dy',
+              })));
+        }
+        break;
+    }
+  }
+
   void onPointHoverImage(PointerHoverEvent e) {
     _stopFling = true;
     if (isViewOnly && !showMyCursor) return;
-    if (e.kind != ui.PointerDeviceKind.mouse) return;
+    if (!_isExternalPointer(e.kind)) return;
 
     // May fix https://github.com/rustdesk/rustdesk/issues/13009
     if (isIOS && e.synthesized && e.position == Offset.zero && e.buttons == 0) {
@@ -1839,7 +1908,7 @@ class InputModel {
 
     // Track mouse down events for duplicate detection on iOS.
     final nowMs = DateTime.now().millisecondsSinceEpoch;
-    if (e.kind == ui.PointerDeviceKind.mouse) {
+    if (_isExternalPointer(e.kind)) {
       if (!isPhysicalMouse.value) {
         isPhysicalMouse.value = true;
       }
@@ -1851,7 +1920,7 @@ class InputModel {
       _relativeMouse.updatePointerRegionTopLeftGlobal(e);
     }
 
-    if (e.kind != ui.PointerDeviceKind.mouse) {
+    if (!_isExternalPointer(e.kind)) {
       // Ignore duplicate touch events that follow a recent mouse click (iOS Magic Mouse issue).
       if (isPhysicalMouse.value && _shouldIgnoreTouchAfterMouse(nowMs)) {
         return;
@@ -1882,7 +1951,7 @@ class InputModel {
       _relativeMouse.updatePointerRegionTopLeftGlobal(e);
     }
 
-    if (e.kind != ui.PointerDeviceKind.mouse) return;
+    if (!_isExternalPointer(e.kind)) return;
     if (isPhysicalMouse.value) {
       // In relative mouse mode, send button events without position.
       // Use _relativeMouse.enabled.value consistently with the guard above.
@@ -1899,7 +1968,7 @@ class InputModel {
   void onPointMoveImage(PointerMoveEvent e) {
     if (isViewOnly && !showMyCursor) return;
     if (isViewCamera) return;
-    if (e.kind != ui.PointerDeviceKind.mouse) return;
+    if (!_isExternalPointer(e.kind)) return;
 
     if (_relativeMouse.enabled.value) {
       _relativeMouse.updatePointerRegionTopLeftGlobal(e);
@@ -2286,7 +2355,7 @@ class InputModel {
       canvasModel.updateLocalCursor(x, y);
     }
 
-    return _handlePointerDevicePos(
+    final pos = _handlePointerDevicePos(
       kind,
       x,
       y,
@@ -2297,6 +2366,14 @@ class InputModel {
       onExit: onExit,
       buttons: buttons,
     );
+    if (pos != null &&
+        !(isDesktop || isWebDesktop) &&
+        !isViewOnly &&
+        keyboardPerm) {
+      parent.target?.cursorModel
+          .setLocalRemotePos(pos.x.toDouble(), pos.y.toDouble());
+    }
+    return pos;
   }
 
   bool _isInCurrentWindow(double x, double y) {

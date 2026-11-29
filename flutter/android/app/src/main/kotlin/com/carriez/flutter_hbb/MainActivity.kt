@@ -19,7 +19,9 @@ import android.os.Bundle
 import android.os.Build
 import android.os.IBinder
 import android.util.Log
+import android.view.InputDevice
 import android.view.KeyEvent
+import android.view.MotionEvent
 import android.view.WindowManager
 import android.media.MediaCodecInfo
 import android.media.MediaCodecInfo.CodecCapabilities.COLOR_FormatSurface
@@ -79,6 +81,19 @@ class MainActivity : FlutterActivity() {
     private var isAudioStart = false
     private val audioRecordHandle = AudioRecordHandle(this, { false }, { isAudioStart })
 
+    private var pointerCaptureChannel: MethodChannel? = null
+    private var pointerCaptureWanted = false
+    private var pointerCaptureListenerAttached = false
+    private var tpLastX = 0f
+    private var tpLastY = 0f
+    private var tpDownX = 0f
+    private var tpDownY = 0f
+    private var tpDownTime = 0L
+    private var tpMoved = false
+    private var tpMaxPointers = 0
+    private var tpScrollLastX = 0f
+    private var tpScrollLastY = 0f
+
     override fun configureFlutterEngine(flutterEngine: FlutterEngine) {
         super.configureFlutterEngine(flutterEngine)
         if (MainService.isReady) {
@@ -91,6 +106,20 @@ class MainActivity : FlutterActivity() {
             channelTag
         )
         initFlutterChannel(flutterMethodChannel!!)
+        pointerCaptureChannel = MethodChannel(
+            flutterEngine.dartExecutor.binaryMessenger,
+            "pointer_capture"
+        )
+        pointerCaptureChannel?.setMethodCallHandler { call, result ->
+            when (call.method) {
+                "set_pointer_capture" -> {
+                    val enabled = call.arguments as? Boolean ?: false
+                    setPointerCapture(enabled)
+                    result.success(true)
+                }
+                else -> result.notImplemented()
+            }
+        }
         thread {
             try {
                 setCodecInfo()
@@ -1020,6 +1049,170 @@ class MainActivity : FlutterActivity() {
         } else {
             Log.d(logTag, "onVoiceCallClosed success")
         }
+    }
+
+    override fun onWindowFocusChanged(hasFocus: Boolean) {
+        super.onWindowFocusChanged(hasFocus)
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
+            val flutterView = findViewById<FlutterView>(FlutterActivity.FLUTTER_VIEW_ID) ?: return
+            if (hasFocus && pointerCaptureWanted) {
+                flutterView.requestFocus()
+                flutterView.requestPointerCapture()
+            } else if (!hasFocus && flutterView.hasPointerCapture()) {
+                flutterView.releasePointerCapture()
+            }
+        }
+    }
+
+    private fun setPointerCapture(enabled: Boolean) {
+        pointerCaptureWanted = enabled
+        if (Build.VERSION.SDK_INT < Build.VERSION_CODES.O) return
+        runOnUiThread {
+            val flutterView = findViewById<FlutterView>(FlutterActivity.FLUTTER_VIEW_ID) ?: return@runOnUiThread
+            if (enabled) {
+                if (!pointerCaptureListenerAttached) {
+                    flutterView.setOnCapturedPointerListener { _, event ->
+                        handleCapturedPointerEvent(event)
+                    }
+                    pointerCaptureListenerAttached = true
+                }
+                flutterView.isFocusable = true
+                flutterView.isFocusableInTouchMode = true
+                flutterView.requestFocus()
+                flutterView.requestPointerCapture()
+            } else {
+                if (flutterView.hasPointerCapture()) {
+                    flutterView.releasePointerCapture()
+                }
+            }
+        }
+    }
+
+    private fun mapActionButton(actionButton: Int): String? {
+        return when (actionButton) {
+            MotionEvent.BUTTON_PRIMARY -> "left"
+            MotionEvent.BUTTON_SECONDARY -> "right"
+            MotionEvent.BUTTON_TERTIARY -> "wheel"
+            MotionEvent.BUTTON_BACK -> "back"
+            MotionEvent.BUTTON_FORWARD -> "forward"
+            else -> null
+        }
+    }
+
+    private fun handleCapturedPointerEvent(event: MotionEvent): Boolean {
+        val channel = pointerCaptureChannel ?: return false
+        val isTouchpad = (event.source and InputDevice.SOURCE_TOUCHPAD) == InputDevice.SOURCE_TOUCHPAD
+        val isRelativeMouse = (event.source and InputDevice.SOURCE_MOUSE_RELATIVE) == InputDevice.SOURCE_MOUSE_RELATIVE
+
+        when (event.actionMasked) {
+            MotionEvent.ACTION_BUTTON_PRESS -> {
+                mapActionButton(event.actionButton)?.let { btn ->
+                    channel.invokeMethod("pointer_event", mapOf("type" to "button", "action" to "down", "button" to btn))
+                }
+                return true
+            }
+            MotionEvent.ACTION_BUTTON_RELEASE -> {
+                mapActionButton(event.actionButton)?.let { btn ->
+                    channel.invokeMethod("pointer_event", mapOf("type" to "button", "action" to "up", "button" to btn))
+                }
+                return true
+            }
+            MotionEvent.ACTION_SCROLL -> {
+                val hScroll = event.getAxisValue(MotionEvent.AXIS_HSCROLL).toDouble()
+                val vScroll = event.getAxisValue(MotionEvent.AXIS_VSCROLL).toDouble()
+                if (hScroll != 0.0 || vScroll != 0.0) {
+                    channel.invokeMethod("pointer_event", mapOf("type" to "scroll", "dx" to hScroll, "dy" to vScroll))
+                }
+                return true
+            }
+        }
+
+        if (isTouchpad && !isRelativeMouse) {
+            when (event.actionMasked) {
+                MotionEvent.ACTION_DOWN -> {
+                    tpLastX = event.x
+                    tpLastY = event.y
+                    tpDownX = event.x
+                    tpDownY = event.y
+                    tpDownTime = event.eventTime
+                    tpMoved = false
+                    tpMaxPointers = 1
+                }
+                MotionEvent.ACTION_POINTER_DOWN -> {
+                    if (event.pointerCount > tpMaxPointers) {
+                        tpMaxPointers = event.pointerCount
+                    }
+                    if (event.pointerCount >= 2) {
+                        tpScrollLastX = (event.getX(0) + event.getX(1)) / 2f
+                        tpScrollLastY = (event.getY(0) + event.getY(1)) / 2f
+                    }
+                }
+                MotionEvent.ACTION_MOVE -> {
+                    if (event.pointerCount == 1 && tpMaxPointers == 1) {
+                        val dx = (event.x - tpLastX).toDouble()
+                        val dy = (event.y - tpLastY).toDouble()
+                        tpLastX = event.x
+                        tpLastY = event.y
+                        val distSq = (event.x - tpDownX) * (event.x - tpDownX) +
+                                (event.y - tpDownY) * (event.y - tpDownY)
+                        if (distSq > 36f) {
+                            tpMoved = true
+                        }
+                        if (dx != 0.0 || dy != 0.0) {
+                            channel.invokeMethod("pointer_event", mapOf("type" to "move", "dx" to dx, "dy" to dy))
+                        }
+                    } else if (event.pointerCount >= 2) {
+                        val cx = (event.getX(0) + event.getX(1)) / 2f
+                        val cy = (event.getY(0) + event.getY(1)) / 2f
+                        val sdx = (cx - tpScrollLastX).toDouble()
+                        val sdy = (cy - tpScrollLastY).toDouble()
+                        tpScrollLastX = cx
+                        tpScrollLastY = cy
+                        if (sdx * sdx + sdy * sdy > 16.0) {
+                            tpMoved = true
+                            channel.invokeMethod("pointer_event", mapOf("type" to "scroll", "dx" to sdx * 0.05, "dy" to sdy * 0.05))
+                        }
+                    }
+                }
+                MotionEvent.ACTION_UP -> {
+                    val elapsed = event.eventTime - tpDownTime
+                    if (!tpMoved && elapsed in 0..250) {
+                        val btn = if (tpMaxPointers >= 2) "right" else "left"
+                        channel.invokeMethod("pointer_event", mapOf("type" to "tap", "button" to btn))
+                    }
+                    tpMaxPointers = 0
+                }
+                MotionEvent.ACTION_CANCEL -> {
+                    tpMaxPointers = 0
+                }
+            }
+            return true
+        }
+
+        // Physical mouse (SOURCE_MOUSE_RELATIVE) or trackpad reporting relative axes
+        when (event.actionMasked) {
+            MotionEvent.ACTION_MOVE, MotionEvent.ACTION_HOVER_MOVE -> {
+                val dx = event.x.toDouble()
+                val dy = event.y.toDouble()
+                if (dx != 0.0 || dy != 0.0) {
+                    channel.invokeMethod("pointer_event", mapOf("type" to "move", "dx" to dx, "dy" to dy))
+                }
+                return true
+            }
+            MotionEvent.ACTION_DOWN -> {
+                if (event.buttonState and MotionEvent.BUTTON_PRIMARY != 0) {
+                    channel.invokeMethod("pointer_event", mapOf("type" to "button", "action" to "down", "button" to "left"))
+                } else if (event.buttonState and MotionEvent.BUTTON_SECONDARY != 0) {
+                    channel.invokeMethod("pointer_event", mapOf("type" to "button", "action" to "down", "button" to "right"))
+                }
+                return true
+            }
+            MotionEvent.ACTION_UP -> {
+                channel.invokeMethod("pointer_event", mapOf("type" to "button", "action" to "up", "button" to "left"))
+                return true
+            }
+        }
+        return false
     }
 
     override fun onStop() {

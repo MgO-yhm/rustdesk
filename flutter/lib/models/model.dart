@@ -3351,6 +3351,14 @@ class CursorModel with ChangeNotifier {
     notifyListeners();
   }
 
+  void setLocalRemotePos(double rx, double ry) {
+    if (_x != rx || _y != ry) {
+      _x = rx;
+      _y = ry;
+      notifyListeners();
+    }
+  }
+
   reset() {
     _x = _displayOriginX;
     _y = _displayOriginY;
