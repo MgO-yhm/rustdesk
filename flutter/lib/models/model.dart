@@ -3359,6 +3359,22 @@ class CursorModel with ChangeNotifier {
     }
   }
 
+  void ensureCursorInitialized() {
+    final rect = parent.target?.ffiModel.rect;
+    if (_x < -5000 ||
+        _y < -5000 ||
+        (rect != null && !rect.contains(Offset(_x, _y)))) {
+      final r = getVisibleRect();
+      _x = r.center.dx;
+      _y = r.center.dy;
+      if (rect != null) {
+        _x = _x.clamp(rect.left, max(rect.left, rect.right - 1));
+        _y = _y.clamp(rect.top, max(rect.top, rect.bottom - 1));
+      }
+      notifyListeners();
+    }
+  }
+
   reset() {
     _x = _displayOriginX;
     _y = _displayOriginY;
@@ -3368,13 +3384,15 @@ class CursorModel with ChangeNotifier {
   }
 
   updatePan(Offset delta, Offset localPosition, bool touchMode) async {
+    ensureCursorInitialized();
     if (touchMode) {
       await _handleTouchMode(delta, localPosition);
       return;
     }
     double dx = delta.dx;
     double dy = delta.dy;
-    if (parent.target?.imageModel.image == null) return;
+    if (parent.target?.imageModel.image == null &&
+        parent.target?.ffiModel.rect == null) return;
     final scale = parent.target?.canvasModel.scale ?? 1.0;
     dx /= scale;
     dy /= scale;

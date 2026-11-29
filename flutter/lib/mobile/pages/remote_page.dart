@@ -115,14 +115,43 @@ class _RemotePageState extends State<RemotePage> with WidgetsBindingObserver {
   void _syncAndroidPointerCapture() {
     if (!isAndroid) return;
     final shouldCapture = mounted &&
-        !_showBar &&
+        inputModel.desktopTakeoverMode.value &&
         !_showEdit &&
-        !_showGestureHelp &&
         gFFI.ffiModel.pi.isSet.value &&
         gFFI.ffiModel.waitForFirstImage.isFalse &&
         gFFI.ffiModel.keyboard &&
         !gFFI.ffiModel.viewOnly;
     _setAndroidPointerCapture(shouldCapture);
+  }
+
+  Future<void> _toggleDesktopTakeover([bool? forceValue]) async {
+    if (!isAndroid) return;
+    final next = forceValue ?? !inputModel.desktopTakeoverMode.value;
+    inputModel.desktopTakeoverMode.value = next;
+    if (next) {
+      if (_showEdit) {
+        setState(() => _showEdit = false);
+        gFFI.invokeMethod("enable_soft_keyboard", false);
+        _mobileFocusNode.unfocus();
+      }
+      gFFI.cursorModel.ensureCursorInitialized();
+      _physicalFocusNode.requestFocus();
+      bool a11yOpen = false;
+      try {
+        final res = await _pointerCaptureChannel.invokeMethod(
+            'set_pointer_capture', true);
+        a11yOpen = res == true;
+      } catch (_) {}
+      if (a11yOpen) {
+        showToast('已开启键鼠/触控板全权接管（按 Ctrl+Alt+Q 或触屏点底部图标退出）');
+      } else {
+        showToast(
+            '已开启键鼠/触控板全权接管（按 Ctrl+Alt+Q 退出；在系统无障碍开启 RustDesk 可拦截平板 Alt+Tab）');
+      }
+    } else {
+      _setAndroidPointerCapture(false);
+      showToast('已关闭键鼠/触控板全权接管');
+    }
   }
 
   Worker? _waylandKeyboardGateWorker;
@@ -165,6 +194,12 @@ class _RemotePageState extends State<RemotePage> with WidgetsBindingObserver {
         if (call.method == 'pointer_event' && call.arguments is Map) {
           await gFFI.inputModel
               .handleAndroidCapturedPointer(call.arguments as Map);
+        } else if (call.method == 'takeover_changed') {
+          final v = call.arguments == true;
+          if (inputModel.desktopTakeoverMode.value != v) {
+            inputModel.desktopTakeoverMode.value = v;
+            showToast(v ? '已开启键鼠/触控板全权接管' : '已关闭键鼠/触控板全权接管');
+          }
         }
       });
     }
@@ -216,6 +251,7 @@ class _RemotePageState extends State<RemotePage> with WidgetsBindingObserver {
 
   @override
   Future<void> dispose() async {
+    inputModel.desktopTakeoverMode.value = false;
     _setAndroidPointerCapture(false);
     if (isAndroid) {
       _pointerCaptureChannel.setMethodCallHandler(null);
@@ -620,8 +656,17 @@ class _RemotePageState extends State<RemotePage> with WidgetsBindingObserver {
     );
   }
 
-  bool _handleLocalKeyEvent(KeyEvent event) => handleMobileLocalKeyEvent(event,
-      remoteFocused: _physicalFocusNode.hasPrimaryFocus, inputModel: inputModel);
+  bool _handleLocalKeyEvent(KeyEvent event) {
+    if (isAndroid &&
+        inputModel.desktopTakeoverMode.value &&
+        !_physicalFocusNode.hasPrimaryFocus) {
+      inputModel.handleKeyEvent(event);
+      return true;
+    }
+    return handleMobileLocalKeyEvent(event,
+        remoteFocused: _physicalFocusNode.hasPrimaryFocus,
+        inputModel: inputModel);
+  }
 
   Widget getRawPointerAndKeyBody(Widget child) {
     final ffiModel = Provider.of<FfiModel>(context);
@@ -694,6 +739,19 @@ class _RemotePageState extends State<RemotePage> with WidgetsBindingObserver {
                                 onPressed: () => setState(
                                     () => _showGestureHelp = !_showGestureHelp),
                               ),
+                              if (isAndroid)
+                                Obx(() => IconButton(
+                                      color:
+                                          inputModel.desktopTakeoverMode.value
+                                              ? Colors.amberAccent
+                                              : Colors.white,
+                                      tooltip: '键鼠/触控板全权接管 (Ctrl+Alt+Q)',
+                                      icon: Icon(
+                                          inputModel.desktopTakeoverMode.value
+                                              ? Icons.desktop_windows
+                                              : Icons.desktop_windows_outlined),
+                                      onPressed: () => _toggleDesktopTakeover(),
+                                    )),
                             ]) +
                   (isWeb
                       ? []
@@ -740,9 +798,7 @@ class _RemotePageState extends State<RemotePage> with WidgetsBindingObserver {
   }
 
   bool get showCursorPaint =>
-      !gFFI.ffiModel.isPeerAndroid &&
-      !gFFI.canvasModel.cursorEmbedded &&
-      !gFFI.inputModel.relativeMouseMode.value;
+      !gFFI.ffiModel.isPeerAndroid && !gFFI.canvasModel.cursorEmbedded;
 
   Widget getBodyForMobile() {
     return Container(
@@ -1294,7 +1350,16 @@ class CursorPaint extends StatelessWidget {
       hoty = preForbiddenCursor.image!.height / 2;
     }
     if (image == null) {
-      return Offstage();
+      final adjust = c.getAdjustY();
+      final screenX = m.x * s + c.x;
+      final screenY = m.y * s + c.y + adjust;
+      return Positioned.fill(
+        child: IgnorePointer(
+          child: CustomPaint(
+            painter: _FallbackCursorPainter(x: screenX, y: screenY),
+          ),
+        ),
+      );
     }
 
     final minSize = 12.0;
@@ -1306,14 +1371,55 @@ class CursorPaint extends StatelessWidget {
     }
     final s2 = s < mins ? mins : s;
     final adjust = c.getAdjustY();
-    return CustomPaint(
-      painter: ImagePainter(
-          image: image,
-          x: (m.x - hotx) * factor + c.x / s2,
-          y: (m.y - hoty) * factor + (c.y + adjust) / s2,
-          scale: s2),
+    return Positioned.fill(
+      child: IgnorePointer(
+        child: CustomPaint(
+          painter: ImagePainter(
+              image: image,
+              x: (m.x - hotx) * factor + c.x / s2,
+              y: (m.y - hoty) * factor + (c.y + adjust) / s2,
+              scale: s2),
+        ),
+      ),
     );
   }
+}
+
+class _FallbackCursorPainter extends CustomPainter {
+  final double x;
+  final double y;
+  _FallbackCursorPainter({required this.x, required this.y});
+
+  @override
+  void paint(Canvas canvas, Size size) {
+    if (x.isNaN || y.isNaN || x < -5000 || y < -5000) return;
+    final path = Path()
+      ..moveTo(x, y)
+      ..lineTo(x, y + 18)
+      ..lineTo(x + 4.5, y + 14)
+      ..lineTo(x + 8.5, y + 21)
+      ..lineTo(x + 11, y + 19.5)
+      ..lineTo(x + 7, y + 12.5)
+      ..lineTo(x + 13, y + 12.5)
+      ..close();
+    canvas.drawPath(
+      path,
+      Paint()
+        ..color = Colors.white
+        ..style = PaintingStyle.fill,
+    );
+    canvas.drawPath(
+      path,
+      Paint()
+        ..color = Colors.black
+        ..style = PaintingStyle.stroke
+        ..strokeWidth = 1.5,
+    );
+  }
+
+  @override
+  bool shouldRepaint(covariant _FallbackCursorPainter oldDelegate) =>
+      oldDelegate.x != x || oldDelegate.y != y;
 }
 
 void showOptions(

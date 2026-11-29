@@ -22,6 +22,8 @@ import android.util.Log
 import android.view.InputDevice
 import android.view.KeyEvent
 import android.view.MotionEvent
+import android.view.View
+import android.view.ViewGroup
 import android.view.WindowManager
 import android.media.MediaCodecInfo
 import android.media.MediaCodecInfo.CodecCapabilities.COLOR_FormatSurface
@@ -53,6 +55,12 @@ class MainActivity : FlutterActivity() {
         private var _rdClipboardManager: RdClipboardManager? = null
         val rdClipboardManager: RdClipboardManager?
             get() = _rdClipboardManager;
+        @Volatile
+        var instance: MainActivity? = null
+        @Volatile
+        var isForeground: Boolean = false
+        @Volatile
+        var desktopTakeoverActive: Boolean = false
     }
 
     private val channelTag = "mChannel"
@@ -93,9 +101,14 @@ class MainActivity : FlutterActivity() {
     private var tpMaxPointers = 0
     private var tpScrollLastX = 0f
     private var tpScrollLastY = 0f
+    private var hoverLastX = Float.NaN
+    private var hoverLastY = Float.NaN
+    private var activeMouseButtons = 0
+    private var isForwardingAccessibilityKey = false
 
     override fun configureFlutterEngine(flutterEngine: FlutterEngine) {
         super.configureFlutterEngine(flutterEngine)
+        instance = this
         if (MainService.isReady) {
             Intent(activity, MainService::class.java).also {
                 bindService(it, serviceConnection, Context.BIND_AUTO_CREATE)
@@ -115,7 +128,10 @@ class MainActivity : FlutterActivity() {
                 "set_pointer_capture" -> {
                     val enabled = call.arguments as? Boolean ?: false
                     setPointerCapture(enabled)
-                    result.success(true)
+                    result.success(InputService.isOpen)
+                }
+                "is_accessibility_open" -> {
+                    result.success(InputService.isOpen)
                 }
                 else -> result.notImplemented()
             }
@@ -131,6 +147,8 @@ class MainActivity : FlutterActivity() {
 
     override fun onResume() {
         super.onResume()
+        instance = this
+        isForeground = true
         val inputPer = InputService.isOpen
         activity.runOnUiThread {
             flutterMethodChannel?.invokeMethod(
@@ -138,15 +156,116 @@ class MainActivity : FlutterActivity() {
                 mapOf("name" to "input", "value" to inputPer.toString())
             )
         }
+        if (pointerCaptureWanted) {
+            setPointerCapture(true)
+        }
+    }
+
+    override fun onPause() {
+        isForeground = false
+        super.onPause()
+    }
+
+    fun forwardInterceptedKeyEvent(event: KeyEvent) {
+        runOnUiThread {
+            if (!desktopTakeoverActive) return@runOnUiThread
+            // Ctrl + Alt + Q exits desktop takeover mode
+            if (event.action == KeyEvent.ACTION_DOWN &&
+                event.keyCode == KeyEvent.KEYCODE_Q &&
+                event.isCtrlPressed && event.isAltPressed) {
+                setPointerCapture(false)
+                pointerCaptureChannel?.invokeMethod("takeover_changed", false)
+                return@runOnUiThread
+            }
+            val flutterView = findFlutterView()
+            flutterView?.requestFocus()
+            isForwardingAccessibilityKey = true
+            try {
+                if (flutterView != null) {
+                    flutterView.dispatchKeyEvent(event)
+                } else {
+                    super.dispatchKeyEvent(event)
+                }
+            } finally {
+                isForwardingAccessibilityKey = false
+            }
+        }
     }
 
     override fun dispatchKeyEvent(event: KeyEvent): Boolean {
+        if (isForwardingAccessibilityKey) {
+            return super.dispatchKeyEvent(event)
+        }
         if (event.action == KeyEvent.ACTION_DOWN &&
             KeyEvent.isModifierKey(event.keyCode) && currentFocus == null) {
             // Android can drop modifier-first input when the native view has no focus.
-            findViewById<FlutterView>(FlutterActivity.FLUTTER_VIEW_ID)?.requestFocus()
+            findFlutterView()?.requestFocus()
+        }
+        if (desktopTakeoverActive) {
+            // Shortcut Ctrl + Alt + Q to exit desktop takeover mode
+            if (event.action == KeyEvent.ACTION_DOWN &&
+                event.keyCode == KeyEvent.KEYCODE_Q &&
+                event.isCtrlPressed && event.isAltPressed) {
+                setPointerCapture(false)
+                pointerCaptureChannel?.invokeMethod("takeover_changed", false)
+                return true
+            }
+            // Do not hijack hardware volume buttons unless modifier is pressed
+            if (!event.isCtrlPressed && !event.isAltPressed && !event.isMetaPressed &&
+                (event.keyCode == KeyEvent.KEYCODE_VOLUME_UP ||
+                 event.keyCode == KeyEvent.KEYCODE_VOLUME_DOWN ||
+                 event.keyCode == KeyEvent.KEYCODE_VOLUME_MUTE)) {
+                return super.dispatchKeyEvent(event)
+            }
+            val flutterView = findFlutterView()
+            flutterView?.requestFocus()
+            if (flutterView != null) {
+                flutterView.dispatchKeyEvent(event)
+            } else {
+                super.dispatchKeyEvent(event)
+            }
+            // Always consume in takeover mode so Android never triggers local Tab focus jump,
+            // Back navigation, Escape exit, or local shortcuts.
+            return true
         }
         return super.dispatchKeyEvent(event)
+    }
+
+    private fun isExternalMouseOrTrackpadEvent(event: MotionEvent): Boolean {
+        val src = event.source
+        if ((src and InputDevice.SOURCE_MOUSE) == InputDevice.SOURCE_MOUSE) return true
+        if ((src and InputDevice.SOURCE_TOUCHPAD) == InputDevice.SOURCE_TOUCHPAD) return true
+        if ((src and InputDevice.SOURCE_MOUSE_RELATIVE) == InputDevice.SOURCE_MOUSE_RELATIVE) return true
+        if (event.pointerCount > 0 && event.getToolType(0) == MotionEvent.TOOL_TYPE_MOUSE) return true
+        if (event.buttonState != 0) return true
+        val action = event.actionMasked
+        if (action == MotionEvent.ACTION_HOVER_MOVE ||
+            action == MotionEvent.ACTION_HOVER_ENTER ||
+            action == MotionEvent.ACTION_HOVER_EXIT ||
+            action == MotionEvent.ACTION_SCROLL ||
+            action == MotionEvent.ACTION_BUTTON_PRESS ||
+            action == MotionEvent.ACTION_BUTTON_RELEASE) {
+            return true
+        }
+        return false
+    }
+
+    override fun dispatchGenericMotionEvent(event: MotionEvent): Boolean {
+        if (desktopTakeoverActive && isExternalMouseOrTrackpadEvent(event)) {
+            if (handleFallbackExternalPointerEvent(event)) {
+                return true
+            }
+        }
+        return super.dispatchGenericMotionEvent(event)
+    }
+
+    override fun dispatchTouchEvent(event: MotionEvent): Boolean {
+        if (desktopTakeoverActive && isExternalMouseOrTrackpadEvent(event)) {
+            if (handleFallbackExternalPointerEvent(event)) {
+                return true
+            }
+        }
+        return super.dispatchTouchEvent(event)
     }
 
     private fun requestMediaProjection() {
@@ -1051,35 +1170,67 @@ class MainActivity : FlutterActivity() {
         }
     }
 
+    private fun findFlutterView(): FlutterView? {
+        findViewById<FlutterView>(FlutterActivity.FLUTTER_VIEW_ID)?.let { return it }
+        val root = window?.decorView as? ViewGroup ?: return null
+        fun search(group: ViewGroup): FlutterView? {
+            for (i in 0 until group.childCount) {
+                val child = group.getChildAt(i)
+                if (child is FlutterView) return child
+                if (child is ViewGroup) {
+                    search(child)?.let { return it }
+                }
+            }
+            return null
+        }
+        return search(root)
+    }
+
     override fun onWindowFocusChanged(hasFocus: Boolean) {
         super.onWindowFocusChanged(hasFocus)
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
-            val flutterView = findViewById<FlutterView>(FlutterActivity.FLUTTER_VIEW_ID) ?: return
+            val flutterView = findFlutterView() ?: return
             if (hasFocus && pointerCaptureWanted) {
-                flutterView.requestFocus()
-                flutterView.requestPointerCapture()
+                requestCaptureOnFlutterView(flutterView)
             } else if (!hasFocus && flutterView.hasPointerCapture()) {
                 flutterView.releasePointerCapture()
             }
         }
     }
 
+    private fun requestCaptureOnFlutterView(flutterView: FlutterView) {
+        if (Build.VERSION.SDK_INT < Build.VERSION_CODES.O) return
+        val listener = View.OnCapturedPointerListener { _, event ->
+            handleCapturedPointerEvent(event)
+        }
+        flutterView.setOnCapturedPointerListener(listener)
+        flutterView.isFocusable = true
+        flutterView.isFocusableInTouchMode = true
+        flutterView.defaultFocusHighlightEnabled = false
+        flutterView.requestFocus()
+        flutterView.requestPointerCapture()
+        for (i in 0 until flutterView.childCount) {
+            val child = flutterView.getChildAt(i)
+            child.setOnCapturedPointerListener(listener)
+        }
+    }
+
     private fun setPointerCapture(enabled: Boolean) {
         pointerCaptureWanted = enabled
+        desktopTakeoverActive = enabled
+        hoverLastX = Float.NaN
+        hoverLastY = Float.NaN
+        activeMouseButtons = 0
         if (Build.VERSION.SDK_INT < Build.VERSION_CODES.O) return
         runOnUiThread {
-            val flutterView = findViewById<FlutterView>(FlutterActivity.FLUTTER_VIEW_ID) ?: return@runOnUiThread
+            val flutterView = findFlutterView() ?: return@runOnUiThread
             if (enabled) {
-                if (!pointerCaptureListenerAttached) {
-                    flutterView.setOnCapturedPointerListener { _, event ->
-                        handleCapturedPointerEvent(event)
+                requestCaptureOnFlutterView(flutterView)
+                flutterView.postDelayed({
+                    if (pointerCaptureWanted && !flutterView.hasPointerCapture()) {
+                        requestCaptureOnFlutterView(flutterView)
                     }
-                    pointerCaptureListenerAttached = true
-                }
-                flutterView.isFocusable = true
-                flutterView.isFocusableInTouchMode = true
-                flutterView.requestFocus()
-                flutterView.requestPointerCapture()
+                }, 120)
             } else {
                 if (flutterView.hasPointerCapture()) {
                     flutterView.releasePointerCapture()
@@ -1097,6 +1248,126 @@ class MainActivity : FlutterActivity() {
             MotionEvent.BUTTON_FORWARD -> "forward"
             else -> null
         }
+    }
+
+    private fun syncMouseButtonDiff(newButtonState: Int, channel: MethodChannel) {
+        val diff = newButtonState xor activeMouseButtons
+        if (diff == 0) return
+        val checks = listOf(
+            MotionEvent.BUTTON_PRIMARY to "left",
+            MotionEvent.BUTTON_SECONDARY to "right",
+            MotionEvent.BUTTON_TERTIARY to "wheel",
+            MotionEvent.BUTTON_BACK to "back",
+            MotionEvent.BUTTON_FORWARD to "forward"
+        )
+        for ((mask, name) in checks) {
+            if ((diff and mask) != 0) {
+                val isDown = (newButtonState and mask) != 0
+                channel.invokeMethod(
+                    "pointer_event",
+                    mapOf("type" to "button", "action" to if (isDown) "down" else "up", "button" to name)
+                )
+            }
+        }
+        activeMouseButtons = newButtonState
+    }
+
+    /**
+     * Fallback handler when desktopTakeoverActive is ON but the Android ROM delivers
+     * mouse/trackpad events through dispatchGenericMotionEvent / dispatchTouchEvent
+     * instead of OnCapturedPointerListener.
+     */
+    private fun handleFallbackExternalPointerEvent(event: MotionEvent): Boolean {
+        val channel = pointerCaptureChannel ?: return false
+        val dpr = resources.displayMetrics.density.toDouble().coerceAtLeast(1.0)
+        val isTouchpadSource = (event.source and InputDevice.SOURCE_TOUCHPAD) == InputDevice.SOURCE_TOUCHPAD &&
+                (event.source and InputDevice.SOURCE_MOUSE) != InputDevice.SOURCE_MOUSE
+
+        if (isTouchpadSource) {
+            return handleCapturedPointerEvent(event)
+        }
+
+        when (event.actionMasked) {
+            MotionEvent.ACTION_BUTTON_PRESS -> {
+                syncMouseButtonDiff(event.buttonState, channel)
+                return true
+            }
+            MotionEvent.ACTION_BUTTON_RELEASE -> {
+                syncMouseButtonDiff(event.buttonState, channel)
+                return true
+            }
+            MotionEvent.ACTION_SCROLL -> {
+                val hScroll = event.getAxisValue(MotionEvent.AXIS_HSCROLL).toDouble()
+                val vScroll = event.getAxisValue(MotionEvent.AXIS_VSCROLL).toDouble()
+                if (hScroll != 0.0 || vScroll != 0.0) {
+                    channel.invokeMethod("pointer_event", mapOf("type" to "scroll", "dx" to hScroll, "dy" to vScroll))
+                }
+                return true
+            }
+            MotionEvent.ACTION_HOVER_ENTER -> {
+                hoverLastX = event.x
+                hoverLastY = event.y
+                channel.invokeMethod(
+                    "pointer_event",
+                    mapOf("type" to "abs_pos", "x" to (event.x / dpr), "y" to (event.y / dpr))
+                )
+                return true
+            }
+            MotionEvent.ACTION_HOVER_MOVE -> {
+                hoverLastX = event.x
+                hoverLastY = event.y
+                channel.invokeMethod(
+                    "pointer_event",
+                    mapOf("type" to "abs_pos", "x" to (event.x / dpr), "y" to (event.y / dpr))
+                )
+                return true
+            }
+            MotionEvent.ACTION_HOVER_EXIT -> {
+                return true
+            }
+            MotionEvent.ACTION_DOWN -> {
+                hoverLastX = event.x
+                hoverLastY = event.y
+                channel.invokeMethod(
+                    "pointer_event",
+                    mapOf("type" to "abs_pos", "x" to (event.x / dpr), "y" to (event.y / dpr))
+                )
+                if (event.buttonState != 0) {
+                    syncMouseButtonDiff(event.buttonState, channel)
+                } else {
+                    syncMouseButtonDiff(MotionEvent.BUTTON_PRIMARY, channel)
+                }
+                return true
+            }
+            MotionEvent.ACTION_MOVE -> {
+                if (event.pointerCount >= 2) {
+                    val cx = (event.getX(0) + event.getX(1)) / 2f
+                    val cy = (event.getY(0) + event.getY(1)) / 2f
+                    if (!hoverLastX.isNaN() && !hoverLastY.isNaN()) {
+                        val sdx = (cx - hoverLastX).toDouble() / dpr
+                        val sdy = (cy - hoverLastY).toDouble() / dpr
+                        if (sdx * sdx + sdy * sdy > 4.0) {
+                            channel.invokeMethod("pointer_event", mapOf("type" to "scroll", "dx" to sdx * 0.15, "dy" to sdy * 0.15))
+                        }
+                    }
+                    hoverLastX = cx
+                    hoverLastY = cy
+                    return true
+                }
+                hoverLastX = event.x
+                hoverLastY = event.y
+                channel.invokeMethod(
+                    "pointer_event",
+                    mapOf("type" to "abs_pos", "x" to (event.x / dpr), "y" to (event.y / dpr))
+                )
+                return true
+            }
+            MotionEvent.ACTION_UP, MotionEvent.ACTION_CANCEL -> {
+                syncMouseButtonDiff(0, channel)
+                return true
+            }
+        }
+        return false
     }
 
     private fun handleCapturedPointerEvent(event: MotionEvent): Boolean {

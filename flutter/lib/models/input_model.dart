@@ -458,6 +458,7 @@ class InputModel {
 
   // mouse
   final isPhysicalMouse = false.obs;
+  final desktopTakeoverMode = false.obs;
   int _lastButtons = 0;
   int _pressedMouseButtons = 0;
   Offset lastMousePos = Offset.zero;
@@ -1629,17 +1630,31 @@ class InputModel {
     if (!isPhysicalMouse.value) {
       isPhysicalMouse.value = true;
     }
+    parent.target?.cursorModel.gotMouseControl = true;
     switch (type) {
       case 'move':
         final dx = (evt['dx'] as num?)?.toDouble() ?? 0.0;
         final dy = (evt['dy'] as num?)?.toDouble() ?? 0.0;
         if (dx == 0.0 && dy == 0.0) return;
-        if (relativeMouseMode.value) {
-          await sendMobileRelativeMouseMove(dx, dy);
-        } else {
-          await parent.target?.cursorModel
-              .updatePan(Offset(dx, dy), Offset.zero, false);
-        }
+        await parent.target?.cursorModel
+            .updatePan(Offset(dx, dy), Offset.zero, false);
+        break;
+      case 'abs_pos':
+        final rawX = (evt['x'] as num?)?.toDouble();
+        final rawY = (evt['y'] as num?)?.toDouble();
+        if (rawX == null || rawY == null) return;
+        final mediaData = MediaQueryData.fromView(
+            WidgetsBinding.instance.platformDispatcher.views.first);
+        final adjustY = parent.target?.canvasModel.getAdjustY() ?? 0.0;
+        final canvasPos = Offset(
+          rawX - mediaData.padding.left,
+          rawY - mediaData.padding.top - adjustY,
+        );
+        handleMouse(
+          {'buttons': _lastButtons, 'type': _kMouseEventMove},
+          canvasPos,
+          edgeScroll: useEdgeScroll,
+        );
         break;
       case 'button':
         final action = evt['action'] as String?;
@@ -1655,8 +1670,17 @@ class InputModel {
         }
         break;
       case 'scroll':
-        final dx = ((evt['dx'] as num?)?.toDouble() ?? 0.0).round();
-        final dy = ((evt['dy'] as num?)?.toDouble() ?? 0.0).round();
+        var dx = ((evt['dx'] as num?)?.toDouble() ?? 0.0).round();
+        var dy = ((evt['dy'] as num?)?.toDouble() ?? 0.0).round();
+        if (dx == 0 && dy == 0) {
+          final fdx = (evt['dx'] as num?)?.toDouble() ?? 0.0;
+          final fdy = (evt['dy'] as num?)?.toDouble() ?? 0.0;
+          if (fdy.abs() >= fdx.abs() && fdy.abs() > 0.05) {
+            dy = fdy > 0 ? 1 : -1;
+          } else if (fdx.abs() > 0.05) {
+            dx = fdx > 0 ? 1 : -1;
+          }
+        }
         if (dx != 0 || dy != 0) {
           bind.sessionSendMouse(
               sessionId: sessionId,
@@ -1673,7 +1697,10 @@ class InputModel {
   void onPointHoverImage(PointerHoverEvent e) {
     _stopFling = true;
     if (isViewOnly && !showMyCursor) return;
-    if (!_isExternalPointer(e.kind)) return;
+    // On Android, Flutter's AndroidTouchProcessor maps trackpad hover events
+    // with TOOL_TYPE_FINGER to PointerDeviceKind.touch. Any PointerHoverEvent
+    // on mobile/desktop is a pointer hover (touchscreens never emit hover for
+    // finger contact), so do not filter out PointerDeviceKind.touch here.
 
     // May fix https://github.com/rustdesk/rustdesk/issues/13009
     if (isIOS && e.synthesized && e.position == Offset.zero && e.buttons == 0) {
@@ -1693,8 +1720,13 @@ class InputModel {
       isPhysicalMouse.value = true;
     }
     if (isPhysicalMouse.value) {
-      if (!_relativeMouse.handleRelativeMouseMove(e.localPosition)) {
-        final canvasPosition = _pointerPositionForRemoteCanvas(e);
+      final canvasPosition = _pointerPositionForRemoteCanvas(e);
+      if (_relativeMouse.handleRelativeMouseMove(e.localPosition)) {
+        if (!(isDesktop || isWebDesktop)) {
+          parent.target?.canvasModel
+              .updateLocalCursor(canvasPosition.dx, canvasPosition.dy);
+        }
+      } else {
         handleMouse(_getMouseEvent(e, _kMouseEventMove), canvasPosition,
             edgeScroll: useEdgeScroll);
       }
@@ -1981,8 +2013,13 @@ class InputModel {
       _queryOtherWindowCoords = false;
     }
     if (isPhysicalMouse.value) {
-      if (!_relativeMouse.handleRelativeMouseMove(e.localPosition)) {
-        final canvasPosition = _pointerPositionForRemoteCanvas(e);
+      final canvasPosition = _pointerPositionForRemoteCanvas(e);
+      if (_relativeMouse.handleRelativeMouseMove(e.localPosition)) {
+        if (!(isDesktop || isWebDesktop)) {
+          parent.target?.canvasModel
+              .updateLocalCursor(canvasPosition.dx, canvasPosition.dy);
+        }
+      } else {
         handleMouse(_getMouseEvent(e, _kMouseEventMove), canvasPosition,
             edgeScroll: useEdgeScroll);
       }
@@ -2180,6 +2217,11 @@ class InputModel {
     }
 
     final cursorModel = parent.target!.cursorModel;
+    if (desktopTakeoverMode.value || (isMobile && isPhysicalMouse.value)) {
+      cursorModel.gotMouseControl = true;
+      lastMousePos = ui.Offset(x, y);
+      return false;
+    }
     if (cursorModel.isPeerControlProtected) {
       lastMousePos = ui.Offset(x, y);
       return true;
@@ -2192,7 +2234,6 @@ class InputModel {
       if (selfGetControl) {
         cursorModel.gotMouseControl = true;
       } else {
-        lastMousePos = ui.Offset(x, y);
         return true;
       }
     }
@@ -2353,6 +2394,9 @@ class InputModel {
       }
 
       canvasModel.updateLocalCursor(x, y);
+      canvas = CanvasCoords.fromCanvasModel(canvasModel);
+    } else if (!(isDesktop || isWebDesktop)) {
+      parent.target?.canvasModel.updateLocalCursor(x, y);
     }
 
     final pos = _handlePointerDevicePos(
@@ -2423,7 +2467,8 @@ class InputModel {
     var nearBottom = (canvas.size.height - y) < nearThr;
     final imageWidth = rect.width * canvas.scale;
     final imageHeight = rect.height * canvas.scale;
-    if (canvas.scrollStyle != ScrollStyle.scrollauto) {
+    if ((isDesktop || isWebDesktop) &&
+        canvas.scrollStyle != ScrollStyle.scrollauto) {
       x += imageWidth * canvas.scrollX;
       y += imageHeight * canvas.scrollY;
 

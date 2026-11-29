@@ -25,6 +25,7 @@ import android.graphics.Rect
 import android.media.AudioManager
 import android.accessibilityservice.AccessibilityServiceInfo
 import android.accessibilityservice.AccessibilityServiceInfo.FLAG_INPUT_METHOD_EDITOR
+import android.accessibilityservice.AccessibilityServiceInfo.FLAG_REQUEST_FILTER_KEY_EVENTS
 import android.accessibilityservice.AccessibilityServiceInfo.FLAG_RETRIEVE_INTERACTIVE_WINDOWS
 import android.view.inputmethod.EditorInfo
 import androidx.annotation.RequiresApi
@@ -774,15 +775,27 @@ class InputService : AccessibilityService() {
     override fun onAccessibilityEvent(event: AccessibilityEvent) {
     }
 
+    override fun onKeyEvent(event: KeyEventAndroid): Boolean {
+        if (MainActivity.desktopTakeoverActive && MainActivity.isForeground) {
+            val activity = MainActivity.instance
+            if (activity != null) {
+                activity.forwardInterceptedKeyEvent(event)
+                return true
+            }
+        }
+        return super.onKeyEvent(event)
+    }
+
     override fun onServiceConnected() {
         super.onServiceConnected()
         ctx = this
         notifyInputState()
-        val info = AccessibilityServiceInfo()
+        val info = serviceInfo ?: AccessibilityServiceInfo()
+        val baseFlags = FLAG_RETRIEVE_INTERACTIVE_WINDOWS or FLAG_REQUEST_FILTER_KEY_EVENTS
         if (Build.VERSION.SDK_INT >= 33) {
-            info.flags = FLAG_INPUT_METHOD_EDITOR or FLAG_RETRIEVE_INTERACTIVE_WINDOWS
+            info.flags = info.flags or baseFlags or FLAG_INPUT_METHOD_EDITOR
         } else {
-            info.flags = FLAG_RETRIEVE_INTERACTIVE_WINDOWS
+            info.flags = info.flags or baseFlags
         }
         setServiceInfo(info)
         fakeEditTextForTextStateCalculation = EditText(this)
