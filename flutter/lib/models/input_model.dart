@@ -457,8 +457,18 @@ class InputModel {
   bool _pointerInsideImage = false;
 
   // mouse
+  static const String kOptAndroidCursorSpeed = 'android-cursor-speed';
   final isPhysicalMouse = false.obs;
   final desktopTakeoverMode = false.obs;
+  final androidCursorSpeed = 1.0.obs;
+
+  void setAndroidCursorSpeed(double speed) {
+    final clamped = (speed * 10).round() / 10.0;
+    final safe = clamped.clamp(0.3, 3.0);
+    androidCursorSpeed.value = safe;
+    bind.mainSetLocalOption(
+        key: kOptAndroidCursorSpeed, value: safe.toStringAsFixed(2));
+  }
   int _lastButtons = 0;
   int _pressedMouseButtons = 0;
   Offset lastMousePos = Offset.zero;
@@ -507,6 +517,13 @@ class InputModel {
   bool get isRelativeMouseModeSupported => _relativeMouse.isSupported;
 
   InputModel(this.parent) {
+    if (isAndroid) {
+      final saved =
+          double.tryParse(bind.mainGetLocalOption(key: kOptAndroidCursorSpeed));
+      if (saved != null && saved >= 0.3 && saved <= 3.0) {
+        androidCursorSpeed.value = saved;
+      }
+    }
     initSideButtonChannel();
     sessionId = parent.target!.sessionId;
     _relativeMouse = RelativeMouseModel(
@@ -1633,8 +1650,9 @@ class InputModel {
     parent.target?.cursorModel.gotMouseControl = true;
     switch (type) {
       case 'move':
-        final dx = (evt['dx'] as num?)?.toDouble() ?? 0.0;
-        final dy = (evt['dy'] as num?)?.toDouble() ?? 0.0;
+        final speed = androidCursorSpeed.value;
+        final dx = ((evt['dx'] as num?)?.toDouble() ?? 0.0) * speed;
+        final dy = ((evt['dy'] as num?)?.toDouble() ?? 0.0) * speed;
         if (dx == 0.0 && dy == 0.0) return;
         await parent.target?.cursorModel
             .updatePan(Offset(dx, dy), Offset.zero, false);

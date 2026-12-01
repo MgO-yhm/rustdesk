@@ -121,6 +121,69 @@ class _GestureHelpState extends State<GestureHelp> {
                           });
                         },
                       ),
+                      if (isAndroid && widget.inputModel != null)
+                        Padding(
+                          padding: const EdgeInsets.only(top: 4.0, bottom: 4.0),
+                          child: SizedBox(
+                            width: 300,
+                            child: Obx(() {
+                              final speed =
+                                  widget.inputModel!.androidCursorSpeed.value;
+                              return Column(
+                                crossAxisAlignment: CrossAxisAlignment.start,
+                                mainAxisSize: MainAxisSize.min,
+                                children: [
+                                  Row(
+                                    mainAxisAlignment:
+                                        MainAxisAlignment.spaceBetween,
+                                    children: [
+                                      Text(
+                                        '光标移动速度 (${speed.toStringAsFixed(1)}x)',
+                                        style: const TextStyle(
+                                            fontWeight: FontWeight.w500),
+                                      ),
+                                      TextButton(
+                                        style: TextButton.styleFrom(
+                                          padding: const EdgeInsets.symmetric(
+                                              horizontal: 8, vertical: 0),
+                                          minimumSize: const Size(0, 28),
+                                          tapTargetSize:
+                                              MaterialTapTargetSize.shrinkWrap,
+                                        ),
+                                        onPressed: speed == 1.0
+                                            ? null
+                                            : () => widget.inputModel!
+                                                .setAndroidCursorSpeed(1.0),
+                                        child: const Text('重置'),
+                                      ),
+                                    ],
+                                  ),
+                                  Row(
+                                    children: [
+                                      const Text('慢',
+                                          style: TextStyle(fontSize: 12)),
+                                      Expanded(
+                                        child: Slider(
+                                          value: speed.clamp(0.3, 3.0),
+                                          min: 0.3,
+                                          max: 3.0,
+                                          divisions: 27,
+                                          label: '${speed.toStringAsFixed(1)}x',
+                                          onChanged: (value) {
+                                            widget.inputModel!
+                                                .setAndroidCursorSpeed(value);
+                                          },
+                                        ),
+                                      ),
+                                      const Text('快',
+                                          style: TextStyle(fontSize: 12)),
+                                    ],
+                                  ),
+                                ],
+                              );
+                            }),
+                          ),
+                        ),
                       Transform.translate(
                         offset: const Offset(-10.0, 0.0),
                         child: Row(

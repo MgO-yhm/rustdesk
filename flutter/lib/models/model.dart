@@ -964,9 +964,13 @@ class FfiModel with ChangeNotifier {
     } else if (text == kMsgboxTextWaitingForImage) {
       showConnectedWaitingForImage(dialogManager, sessionId, type, title, text);
     } else if (title == 'Privacy mode') {
-      final hasRetry = evt['hasRetry'] == 'true';
-      showPrivacyFailedDialog(
-          sessionId, type, title, text, link, hasRetry, dialogManager);
+      if (isAndroid) {
+        debugPrint('Suppressed Android Privacy mode dialog: $text');
+      } else {
+        final hasRetry = evt['hasRetry'] == 'true';
+        showPrivacyFailedDialog(
+            sessionId, type, title, text, link, hasRetry, dialogManager);
+      }
     } else {
       var hasRetry = evt['hasRetry'] == 'true';
       if (!hasRetry) {
@@ -3361,9 +3365,7 @@ class CursorModel with ChangeNotifier {
 
   void ensureCursorInitialized() {
     final rect = parent.target?.ffiModel.rect;
-    if (_x < -5000 ||
-        _y < -5000 ||
-        (rect != null && !rect.contains(Offset(_x, _y)))) {
+    if (_x < -5000 || _y < -5000) {
       final r = getVisibleRect();
       _x = r.center.dx;
       _y = r.center.dy;
@@ -3372,6 +3374,16 @@ class CursorModel with ChangeNotifier {
         _y = _y.clamp(rect.top, max(rect.top, rect.bottom - 1));
       }
       notifyListeners();
+    } else if (rect != null) {
+      final clampedX =
+          _x.clamp(rect.left, max(rect.left, rect.right - 1)).toDouble();
+      final clampedY =
+          _y.clamp(rect.top, max(rect.top, rect.bottom - 1)).toDouble();
+      if (clampedX != _x || clampedY != _y) {
+        _x = clampedX;
+        _y = clampedY;
+        notifyListeners();
+      }
     }
   }
 

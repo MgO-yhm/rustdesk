@@ -287,9 +287,369 @@ class _SettingsState extends State<SettingsPage> with WidgetsBindingObserver {
     }
   }
 
+  void _pushSubSettingsPage(
+      BuildContext context,
+      String title,
+      List<AbstractSettingsSection> Function(
+              void Function(void Function()) setSubState)
+          sectionsBuilder) {
+    Navigator.push(
+      context,
+      MaterialPageRoute(
+        builder: (_) => StatefulBuilder(
+          builder: (subCtx, setSubState) {
+            return Scaffold(
+              appBar: AppBar(
+                title: Text(title),
+                centerTitle: true,
+              ),
+              body: SettingsList(
+                lightTheme: SettingsThemeData(
+                  settingsListBackground:
+                      Theme.of(subCtx).scaffoldBackgroundColor,
+                ),
+                darkTheme: SettingsThemeData(
+                  settingsListBackground:
+                      Theme.of(subCtx).scaffoldBackgroundColor,
+                ),
+                sections: sectionsBuilder((fn) {
+                  fn();
+                  if (mounted) setState(() {});
+                  setSubState(() {});
+                }),
+              ),
+            );
+          },
+        ),
+      ),
+    );
+  }
+
+  Widget _buildSimplifiedAndroidSettings(BuildContext context) {
+    final disabledSettings = bind.isDisableSettings();
+    final incomingOnly = bind.isIncomingOnly();
+    final outgoingOnly = bind.isOutgoingOnly();
+
+    return SettingsList(
+      lightTheme: SettingsThemeData(
+        settingsListBackground: Theme.of(context).scaffoldBackgroundColor,
+      ),
+      darkTheme: SettingsThemeData(
+        settingsListBackground: Theme.of(context).scaffoldBackgroundColor,
+      ),
+      sections: [
+        SettingsSection(
+          title: const Text('常用设置'),
+          tiles: [
+            SettingsTile.navigation(
+              leading: const Icon(Icons.cloud_outlined),
+              title: const Text('网络与服务器'),
+              description: const Text('ID/中继服务器、代理与连接协议'),
+              onPressed: (ctx) => _pushSubSettingsPage(ctx, '网络与服务器', (refresh) {
+                return [
+                  SettingsSection(
+                    title: const Text('服务器配置'),
+                    tiles: [
+                      if (!disabledSettings && !_hideNetwork && !_hideServer)
+                        SettingsTile(
+                          title: Text(translate('ID/Relay Server')),
+                          leading: const Icon(Icons.cloud),
+                          onPressed: (_) {
+                            showServerSettings(gFFI.dialogManager, (callback) async {
+                              _isUsingPublicServer =
+                                  await bind.mainIsUsingPublicServer();
+                              refresh(callback);
+                            });
+                          },
+                        ),
+                      if (!_hideNetwork && !_hideProxy)
+                        SettingsTile(
+                          title: Text(translate('Socks5/Http(s) Proxy')),
+                          leading: const Icon(Icons.network_ping),
+                          onPressed: (_) => changeSocks5Proxy(),
+                        ),
+                    ],
+                  ),
+                  SettingsSection(
+                    title: const Text('连接协议'),
+                    tiles: [
+                      if (!disabledSettings && !_hideNetwork && !_hideWebSocket)
+                        SettingsTile.switchTile(
+                          title: Text(translate('Use WebSocket')),
+                          initialValue: _allowWebSocket,
+                          onToggle: isOptionFixed(kOptionAllowWebSocket)
+                              ? null
+                              : (v) async {
+                                  await mainSetBoolOption(
+                                      kOptionAllowWebSocket, v);
+                                  final nv = await mainGetBoolOption(
+                                      kOptionAllowWebSocket);
+                                  refresh(() => _allowWebSocket = nv);
+                                },
+                        ),
+                      if (!outgoingOnly && !_isUsingPublicServer)
+                        SettingsTile.switchTile(
+                          title: Text(translate('Disable UDP')),
+                          initialValue: _disableUdp,
+                          onToggle: isOptionFixed(kOptionDisableUdp)
+                              ? null
+                              : (v) async {
+                                  await bind.mainSetOption(
+                                      key: kOptionDisableUdp,
+                                      value: v ? 'Y' : 'N');
+                                  final nv = bind.mainGetOptionSync(
+                                          key: kOptionDisableUdp) ==
+                                      'Y';
+                                  refresh(() => _disableUdp = nv);
+                                },
+                        ),
+                      if (!incomingOnly)
+                        SettingsTile.switchTile(
+                          title: Text(translate('Enable TCP hole punching')),
+                          initialValue: _enableTcpPunch,
+                          onToggle: isOptionFixed(kOptionEnableTcpPunch)
+                              ? null
+                              : (v) async {
+                                  await mainSetLocalBoolOption(
+                                      kOptionEnableTcpPunch, v);
+                                  final nv = mainGetLocalBoolOptionSync(
+                                      kOptionEnableTcpPunch);
+                                  refresh(() => _enableTcpPunch = nv);
+                                },
+                        ),
+                      if (!incomingOnly)
+                        SettingsTile.switchTile(
+                          title: Text(translate('Enable UDP hole punching')),
+                          initialValue: _enableUdpPunch,
+                          onToggle: isOptionFixed(kOptionEnableUdpPunch)
+                              ? null
+                              : (v) async {
+                                  await mainSetLocalBoolOption(
+                                      kOptionEnableUdpPunch, v);
+                                  final nv = mainGetLocalBoolOptionSync(
+                                      kOptionEnableUdpPunch);
+                                  refresh(() => _enableUdpPunch = nv);
+                                },
+                        ),
+                      if (!incomingOnly)
+                        SettingsTile.switchTile(
+                          title: Text(translate('Enable IPv6 P2P connection')),
+                          initialValue: _enableIpv6Punch,
+                          onToggle: isOptionFixed(kOptionEnableIpv6Punch)
+                              ? null
+                              : (v) async {
+                                  await mainSetLocalBoolOption(
+                                      kOptionEnableIpv6Punch, v);
+                                  final nv = mainGetLocalBoolOptionSync(
+                                      kOptionEnableIpv6Punch);
+                                  refresh(() => _enableIpv6Punch = nv);
+                                },
+                        ),
+                      if (!incomingOnly)
+                        SettingsTile.switchTile(
+                          title:
+                              Text(translate('Enable WebRTC P2P connection')),
+                          initialValue: _enableWebrtc,
+                          onToggle: isOptionFixed(kOptionEnableWebrtc)
+                              ? null
+                              : (v) async {
+                                  await mainSetLocalBoolOption(
+                                      kOptionEnableWebrtc, v);
+                                  final nv = mainGetLocalBoolOptionSync(
+                                      kOptionEnableWebrtc);
+                                  refresh(() => _enableWebrtc = nv);
+                                },
+                        ),
+                    ],
+                  ),
+                ];
+              }),
+            ),
+            SettingsTile.navigation(
+              leading: const Icon(Icons.display_settings_outlined),
+              title: const Text('显示与性能'),
+              description: const Text('默认画质、编码器、硬件解码与防息屏'),
+              onPressed: (ctx) => _pushSubSettingsPage(ctx, '显示与性能', (refresh) {
+                return [
+                  SettingsSection(
+                    title: const Text('性能与电源'),
+                    tiles: [
+                      SettingsTile.switchTile(
+                        title: Text(translate('Enable hardware codec')),
+                        initialValue: _enableHardwareCodec,
+                        onToggle: isOptionFixed(kOptionEnableHwcodec)
+                            ? null
+                            : (v) async {
+                                await mainSetBoolOption(
+                                    kOptionEnableHwcodec, v);
+                                final nv = await mainGetBoolOption(
+                                    kOptionEnableHwcodec);
+                                refresh(() => _enableHardwareCodec = nv);
+                              },
+                      ),
+                      if (!incomingOnly)
+                        SettingsTile.switchTile(
+                          title: Text(translate(
+                              'keep-awake-during-outgoing-sessions-label')),
+                          initialValue: _preventSleepWhileConnected,
+                          onToggle: (v) async {
+                            await mainSetLocalBoolOption(
+                                kOptionKeepAwakeDuringOutgoingSessions, v);
+                            refresh(() => _preventSleepWhileConnected = v);
+                          },
+                        ),
+                    ],
+                  ),
+                  if (!incomingOnly) defaultDisplaySection(),
+                ];
+              }),
+            ),
+            SettingsTile.navigation(
+              leading: const Icon(Icons.tune_outlined),
+              title: const Text('外观与交互'),
+              description: const Text('语言、深浅主题与快捷键'),
+              onPressed: (ctx) => _pushSubSettingsPage(ctx, '外观与交互', (refresh) {
+                return [
+                  SettingsSection(
+                    title: const Text('界面与操控'),
+                    tiles: [
+                      SettingsTile(
+                        title: Text(translate('Language')),
+                        leading: const Icon(Icons.translate),
+                        onPressed: (_) =>
+                            showLanguageSettings(gFFI.dialogManager),
+                      ),
+                      SettingsTile(
+                        title: Text(translate(
+                            Theme.of(ctx).brightness == Brightness.light
+                                ? 'Light Theme'
+                                : 'Dark Theme')),
+                        leading: Icon(
+                            Theme.of(ctx).brightness == Brightness.light
+                                ? Icons.dark_mode
+                                : Icons.light_mode),
+                        onPressed: (_) => showThemeSettings(gFFI.dialogManager),
+                      ),
+                      if (!disabledSettings)
+                        SettingsTile.navigation(
+                          leading: const Icon(Icons.keyboard_outlined),
+                          title: Text(translate('Keyboard shortcuts')),
+                          description: Text(ShortcutModel.isEnabled()
+                              ? translate('On')
+                              : translate('Off')),
+                          onPressed: (c) {
+                            Navigator.push(
+                              c,
+                              MaterialPageRoute(
+                                builder: (_) =>
+                                    const MobileKeyboardShortcutsPage(),
+                              ),
+                            ).then((_) => refresh(() {}));
+                          },
+                        ),
+                    ],
+                  ),
+                ];
+              }),
+            ),
+            SettingsTile.navigation(
+              leading: const Icon(Icons.videocam_outlined),
+              title: Text(translate('Recording')),
+              description: const Text('自动录制与视频保存路径'),
+              onPressed: (ctx) =>
+                  _pushSubSettingsPage(ctx, translate('Recording'), (refresh) {
+                return [
+                  SettingsSection(
+                    tiles: [
+                      if (!incomingOnly)
+                        SettingsTile.switchTile(
+                          title: Text(translate(
+                              'Automatically record outgoing sessions')),
+                          initialValue: _autoRecordOutgoingSession,
+                          onToggle:
+                              isOptionFixed(kOptionAllowAutoRecordOutgoing)
+                                  ? null
+                                  : (v) async {
+                                      await bind.mainSetLocalOption(
+                                          key: kOptionAllowAutoRecordOutgoing,
+                                          value: bool2option(
+                                              kOptionAllowAutoRecordOutgoing,
+                                              v));
+                                      final nv = option2bool(
+                                          kOptionAllowAutoRecordOutgoing,
+                                          bind.mainGetLocalOption(
+                                              key:
+                                                  kOptionAllowAutoRecordOutgoing));
+                                      refresh(
+                                          () => _autoRecordOutgoingSession = nv);
+                                    },
+                        ),
+                      SettingsTile(
+                        title: Text(translate('Directory')),
+                        description:
+                            Text(bind.mainVideoSaveDirectory(root: false)),
+                      ),
+                    ],
+                  ),
+                ];
+              }),
+            ),
+          ],
+        ),
+        SettingsSection(
+          title: const Text('关于与更新'),
+          tiles: [
+            SettingsTile(
+              leading: const Icon(Icons.system_update),
+              title: const Text('检查更新'),
+              value: const Padding(
+                padding: EdgeInsets.symmetric(vertical: 8),
+                child: Text(kCustomBuildTag),
+              ),
+              onPressed: (ctx) => checkAndInstallGithubUpdate(ctx),
+            ),
+            SettingsTile.navigation(
+              leading: const Icon(Icons.info_outline),
+              title: const Text('版本与本机信息'),
+              description: Text('v$version'),
+              onPressed: (ctx) =>
+                  _pushSubSettingsPage(ctx, '版本与本机信息', (refresh) {
+                return [
+                  SettingsSection(
+                    tiles: [
+                      SettingsTile(
+                        leading: const Icon(Icons.info),
+                        title: Text(translate('Version')),
+                        value: Text('$version ($kCustomBuildTag)'),
+                      ),
+                      SettingsTile(
+                        leading: const Icon(Icons.query_builder),
+                        title: Text(translate('Build Date')),
+                        value: Text(_buildDate),
+                      ),
+                      SettingsTile(
+                        leading: const Icon(Icons.perm_identity),
+                        title: Text(translate('ID')),
+                        value: Text(_myId),
+                        onPressed: (_) => onCopyId(_myId),
+                      ),
+                    ],
+                  ),
+                ];
+              }),
+            ),
+          ],
+        ),
+      ],
+    );
+  }
+
   @override
   Widget build(BuildContext context) {
     Provider.of<FfiModel>(context);
+    if (isAndroid) {
+      return _buildSimplifiedAndroidSettings(context);
+    }
     final outgoingOnly = bind.isOutgoingOnly();
     final incomingOnly = bind.isIncomingOnly();
     final customClientSection = CustomSettingsSection(

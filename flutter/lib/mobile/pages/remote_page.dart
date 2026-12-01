@@ -933,8 +933,19 @@ class _RemotePageState extends State<RemotePage> with WidgetsBindingObserver {
     );
   }
 
+  bool get _isRemoteVirtualDisplayActive {
+    final pi = gFFI.ffiModel.pi;
+    final display = pi.tryGetDisplayIfNotAllDisplay(display: pi.currentDisplay);
+    return (display?.isVirtualDisplayResolution ?? false) ||
+        pi.amyuniVirtualDisplayCount > 0 ||
+        PrivacyModeState.find(widget.id).value ==
+            kPrivacyModeImplVirtualDisplay;
+  }
+
   bool get showCursorPaint =>
-      !gFFI.ffiModel.isPeerAndroid && !gFFI.canvasModel.cursorEmbedded;
+      !gFFI.ffiModel.isPeerAndroid &&
+      !gFFI.canvasModel.cursorEmbedded &&
+      !(isAndroid && _isRemoteVirtualDisplayActive);
 
   Widget getBodyForMobile() {
     return Container(
@@ -986,9 +997,13 @@ class _RemotePageState extends State<RemotePage> with WidgetsBindingObserver {
                     ).workaroundFreezeLinuxMint(),
             ),
           ];
-          if (showCursorPaint) {
-            paints.add(CursorPaint(widget.id));
-          }
+          paints.add(Obx(() {
+            // React to virtual-display privacy mode transitions to avoid dual cursor ghosting.
+            final _ = PrivacyModeState.find(widget.id).value;
+            return showCursorPaint
+                ? CursorPaint(widget.id)
+                : const SizedBox.shrink();
+          }));
           if (gFFI.ffiModel.touchMode) {
             paints.add(FloatingMouse(
               ffi: gFFI,
@@ -1632,8 +1647,9 @@ void showOptions(
   }
 
   List<TToggleMenu> privacyModeList = [];
-  if ((gFFI.ffiModel.pi.features.privacyMode && gFFI.ffiModel.keyboard) ||
-      privacyModeState.isNotEmpty) {
+  if (!isAndroid &&
+      ((gFFI.ffiModel.pi.features.privacyMode && gFFI.ffiModel.keyboard) ||
+          privacyModeState.isNotEmpty)) {
     privacyModeList = toolbarPrivacyMode(privacyModeState, context, id, gFFI);
     if (privacyModeList.length == 1) {
       displayToggles.add(privacyModeList[0]);
