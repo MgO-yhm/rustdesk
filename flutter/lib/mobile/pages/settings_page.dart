@@ -18,6 +18,7 @@ import '../../consts.dart';
 import '../../models/model.dart';
 import '../../models/platform_model.dart';
 import '../widgets/deploy_dialog.dart';
+import '../widgets/github_updater.dart';
 import '../../models/shortcut_model.dart';
 import '../widgets/dialog.dart';
 import 'home_page.dart';
@@ -1072,6 +1073,17 @@ class _SettingsState extends State<SettingsPage> with WidgetsBindingObserver {
                       )),
                 ),
                 leading: Icon(Icons.info)),
+            if (isAndroid)
+              SettingsTile(
+                  onPressed: (context) {
+                    checkAndInstallGithubUpdate(context);
+                  },
+                  title: const Text('检查更新'),
+                  value: const Padding(
+                    padding: EdgeInsets.symmetric(vertical: 8),
+                    child: Text(kCustomBuildTag),
+                  ),
+                  leading: const Icon(Icons.system_update)),
             SettingsTile(
                 title: Text(translate("Build Date")),
                 value: Padding(

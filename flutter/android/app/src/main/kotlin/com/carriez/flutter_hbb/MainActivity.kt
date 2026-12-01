@@ -33,9 +33,11 @@ import android.media.MediaFormat
 import android.net.Uri
 import android.provider.DocumentsContract
 import android.provider.OpenableColumns
+import android.provider.Settings
 import android.webkit.MimeTypeMap
 import android.util.DisplayMetrics
 import androidx.annotation.RequiresApi
+import androidx.core.content.FileProvider
 import org.json.JSONArray
 import org.json.JSONObject
 import com.hjq.permissions.XXPermissions
@@ -539,6 +541,47 @@ class MainActivity : FlutterActivity() {
                 "try_sync_clipboard" -> {
                     rdClipboardManager?.syncClipboard(true)
                     result.success(true)
+                }
+                "install_apk" -> {
+                    val path = call.arguments as? String
+                    if (path.isNullOrEmpty()) {
+                        result.success("invalid_path")
+                    } else {
+                        val apkFile = File(path)
+                        if (!apkFile.exists()) {
+                            result.success("file_not_found")
+                        } else if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O &&
+                            !packageManager.canRequestPackageInstalls()) {
+                            try {
+                                val permIntent = Intent(
+                                    Settings.ACTION_MANAGE_UNKNOWN_APP_SOURCES,
+                                    Uri.parse("package:$packageName")
+                                ).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+                                startActivity(permIntent)
+                            } catch (e: Exception) {
+                                Log.e("MainActivity", "Failed to open unknown sources settings", e)
+                            }
+                            result.success("need_permission")
+                        } else {
+                            try {
+                                val apkUri = FileProvider.getUriForFile(
+                                    this,
+                                    "$packageName.fileprovider",
+                                    apkFile
+                                )
+                                val installIntent = Intent(Intent.ACTION_VIEW).apply {
+                                    setDataAndType(apkUri, "application/vnd.android.package-archive")
+                                    addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
+                                    addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+                                }
+                                startActivity(installIntent)
+                                result.success("ok")
+                            } catch (e: Exception) {
+                                Log.e("MainActivity", "Failed to launch APK installer", e)
+                                result.success("error:${e.message}")
+                            }
+                        }
+                    }
                 }
                 GET_START_ON_BOOT_OPT -> {
                     val prefs = getSharedPreferences(KEY_SHARED_PREFERENCES, MODE_PRIVATE)
