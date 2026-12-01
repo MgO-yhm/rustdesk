@@ -247,6 +247,13 @@ class _RemotePageState extends State<RemotePage> with WidgetsBindingObserver {
         _registerMobileChatShortcut();
         registerToolbarShortcuts(context, widget.id, gFFI);
         _syncAndroidPointerCapture();
+        if (isAndroid && isAutoFollowClientResolutionEnabled()) {
+          Timer(const Duration(milliseconds: 350), () {
+            if (mounted) {
+              applyFollowClientResolution(gFFI, autoMode: true);
+            }
+          });
+        }
       }
     });
     WidgetsBinding.instance.addObserver(this);
@@ -674,6 +681,12 @@ class _RemotePageState extends State<RemotePage> with WidgetsBindingObserver {
                                       .resetMobileActionsOverlay(ffi: gFFI);
                                   _currentOrientation = orientation;
                                   gFFI.canvasModel.updateViewStyle();
+                                  if (isAndroid &&
+                                      mounted &&
+                                      isAutoFollowClientResolutionEnabled()) {
+                                    applyFollowClientResolution(gFFI,
+                                        autoMode: true);
+                                  }
                                 });
                               }
                               return Container(
@@ -1704,6 +1717,26 @@ void showOptions(
     }
 
     var popupDialogMenus = List<Widget>.empty(growable: true);
+    if (isAndroid && gFFI.ffiModel.keyboard) {
+      final rxAutoFollow = isAutoFollowClientResolutionEnabled().obs;
+      final res100 = getClientPhysicalResolution(
+          scale: getFollowClientResolutionScale());
+      popupDialogMenus.add(Obx(() => CheckboxListTile(
+            contentPadding: EdgeInsets.zero,
+            visualDensity: VisualDensity.compact,
+            value: rxAutoFollow.value,
+            title: Text('自动跟随本机分辨率 (${res100.$1}x${res100.$2})'),
+            onChanged: (v) {
+              if (v == null) return;
+              rxAutoFollow.value = v;
+              bind.mainSetLocalOption(
+                  key: _kOptAutoFollowClientResolution, value: v ? 'Y' : 'N');
+              if (v) {
+                applyFollowClientResolution(gFFI, autoMode: false);
+              }
+            },
+          )));
+    }
     final resolution = getResolutionMenu(gFFI, id);
     if (resolution != null) {
       popupDialogMenus.add(ListTile(
@@ -1769,6 +1802,99 @@ TTextMenu? getVirtualDisplayMenu(FFI ffi, String id) {
   );
 }
 
+const String _kOptAutoFollowClientResolution = 'auto-follow-client-resolution';
+const String _kOptFollowClientResolutionScale =
+    'follow-client-resolution-scale';
+
+bool isAutoFollowClientResolutionEnabled() {
+  return bind.mainGetLocalOption(key: _kOptAutoFollowClientResolution) == 'Y';
+}
+
+double getFollowClientResolutionScale() {
+  final v = bind.mainGetLocalOption(key: _kOptFollowClientResolutionScale);
+  if (v == '75') return 0.75;
+  if (v == '50') return 0.50;
+  return 1.0;
+}
+
+(int, int) getClientPhysicalResolution({double scale = 1.0}) {
+  final view = WidgetsBinding.instance.platformDispatcher.views.first;
+  final physicalSize = view.physicalSize;
+  int roundEven(double v) => ((v / 2.0).round() * 2).clamp(640, 7680);
+  return (
+    roundEven(physicalSize.width * scale),
+    roundEven(physicalSize.height * scale),
+  );
+}
+
+Future<void> applyFollowClientResolution(
+  FFI ffi, {
+  double? scale,
+  bool autoMode = false,
+}) async {
+  final ffiModel = ffi.ffiModel;
+  final pi = ffiModel.pi;
+  final display = pi.tryGetDisplayIfNotAllDisplay(display: pi.currentDisplay);
+  if (!ffiModel.keyboard || display == null) return;
+
+  final s = scale ?? getFollowClientResolutionScale();
+  final (targetW, targetH) = getClientPhysicalResolution(scale: s);
+  if (display.width == targetW && display.height == targetH) {
+    return;
+  }
+
+  final isVirtual = display.isVirtualDisplayResolution ||
+      pi.RustDeskVirtualDisplays.isNotEmpty ||
+      pi.amyuniVirtualDisplayCount > 0;
+  final exactSupported =
+      pi.resolutions.any((r) => r.width == targetW && r.height == targetH);
+
+  int sendW = targetW;
+  int sendH = targetH;
+  bool usedFallback = false;
+
+  if (autoMode && !isVirtual && !exactSupported && pi.resolutions.isNotEmpty) {
+    final targetRatio = targetW / targetH;
+    final targetArea = targetW * targetH;
+    var best = pi.resolutions.first;
+    double bestScore = double.infinity;
+    for (final r in pi.resolutions) {
+      if (r.width <= 0 || r.height <= 0) continue;
+      final ratioDiff = ((r.width / r.height) - targetRatio).abs();
+      final areaDiff = ((r.width * r.height) - targetArea).abs() / targetArea;
+      final score = ratioDiff * 10.0 + areaDiff;
+      if (score < bestScore) {
+        bestScore = score;
+        best = r;
+      }
+    }
+    sendW = best.width;
+    sendH = best.height;
+    usedFallback = true;
+  }
+
+  if (display.width == sendW && display.height == sendH) {
+    return;
+  }
+
+  await bind.sessionChangeResolution(
+    sessionId: ffi.sessionId,
+    display: pi.currentDisplay,
+    width: sendW,
+    height: sendH,
+  );
+
+  if (!autoMode) {
+    if (isVirtual || exactSupported) {
+      showToast('已切换分辨率为 ${sendW}x${sendH}');
+    } else {
+      showToast('已请求切换为 ${sendW}x${sendH}（如物理屏不支持，请先在电视菜单中开启虚拟显示器）');
+    }
+  } else if (usedFallback) {
+    showToast('已自动匹配最接近分辨率 ${sendW}x${sendH}');
+  }
+}
+
 TTextMenu? getResolutionMenu(FFI ffi, String id) {
   final ffiModel = ffi.ffiModel;
   final pi = ffiModel.pi;
@@ -1776,18 +1902,45 @@ TTextMenu? getResolutionMenu(FFI ffi, String id) {
   final display = pi.tryGetDisplayIfNotAllDisplay(display: pi.currentDisplay);
 
   final visible =
-      ffiModel.keyboard && (resolutions.length > 1) && display != null;
+      ffiModel.keyboard && display != null && (isAndroid || resolutions.length > 1);
   if (!visible) return null;
 
   return TTextMenu(
     child: Text(translate("Resolution")),
     onPressed: () {
       ffi.dialogManager.show((setState, close, context) {
-        final children = resolutions
+        final currentRes = '${display.width}x${display.height}';
+        final children = <Widget>[];
+        if (isAndroid) {
+          final presets = [
+            ('100', 1.0, '跟随本机原生'),
+            ('75', 0.75, '跟随本机 75%'),
+            ('50', 0.50, '跟随本机 50%'),
+          ];
+          for (final p in presets) {
+            final (w, h) = getClientPhysicalResolution(scale: p.$2);
+            final label = '${p.$3} (${w}x${h})';
+            children.add(getRadio<String>(
+              Text(label),
+              '${w}x${h}',
+              currentRes,
+              (value) {
+                close();
+                bind.mainSetLocalOption(
+                    key: _kOptFollowClientResolutionScale, value: p.$1);
+                applyFollowClientResolution(ffi, scale: p.$2, autoMode: false);
+              },
+            ));
+          }
+          if (resolutions.isNotEmpty) {
+            children.add(const Divider(color: MyTheme.border));
+          }
+        }
+        children.addAll(resolutions
             .map((e) => getRadio<String>(
                   Text('${e.width}x${e.height}'),
                   '${e.width}x${e.height}',
-                  '${display.width}x${display.height}',
+                  currentRes,
                   (value) {
                     close();
                     bind.sessionChangeResolution(
@@ -1798,12 +1951,18 @@ TTextMenu? getResolutionMenu(FFI ffi, String id) {
                     );
                   },
                 ))
-            .toList();
+            .toList());
         return CustomAlertDialog(
           title: Text(translate('Resolution')),
-          content: Column(
-            mainAxisSize: MainAxisSize.min,
-            children: children,
+          content: ConstrainedBox(
+            constraints: BoxConstraints(
+                maxHeight: MediaQuery.of(context).size.height * 0.6),
+            child: SingleChildScrollView(
+              child: Column(
+                mainAxisSize: MainAxisSize.min,
+                children: children,
+              ),
+            ),
           ),
         );
       }, clickMaskDismiss: true, backDismiss: true).then((value) {
