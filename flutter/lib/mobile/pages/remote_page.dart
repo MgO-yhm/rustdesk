@@ -1758,13 +1758,15 @@ void showOptions(
     var popupDialogMenus = List<Widget>.empty(growable: true);
     if (isAndroid && gFFI.ffiModel.keyboard) {
       final rxAutoFollow = isAutoFollowClientResolutionEnabled().obs;
-      final res100 = getClientPhysicalResolution(
-          scale: getFollowClientResolutionScale());
+      final savedRes = getLastSavedResolution();
+      final resLabel = savedRes != null
+          ? '连接时沿用上次分辨率 (${savedRes.$1}x${savedRes.$2})'
+          : '连接时沿用上次分辨率';
       popupDialogMenus.add(Obx(() => CheckboxListTile(
             contentPadding: EdgeInsets.zero,
             visualDensity: VisualDensity.compact,
             value: rxAutoFollow.value,
-            title: Text('自动跟随本机分辨率 (${res100.$1}x${res100.$2})'),
+            title: Text(resLabel),
             onChanged: (v) {
               if (v == null) return;
               rxAutoFollow.value = v;
@@ -1941,18 +1943,24 @@ TTextMenu? getVirtualDisplayMenu(FFI ffi, String id) {
 }
 
 const String _kOptAutoFollowClientResolution = 'auto-follow-client-resolution';
-const String _kOptFollowClientResolutionScale =
-    'follow-client-resolution-scale';
+const String _kOptLastSavedResolution = 'last-saved-resolution';
 
 bool isAutoFollowClientResolutionEnabled() {
-  return bind.mainGetLocalOption(key: _kOptAutoFollowClientResolution) == 'Y';
+  return bind.mainGetLocalOption(key: _kOptAutoFollowClientResolution) != 'N';
 }
 
-double getFollowClientResolutionScale() {
-  final v = bind.mainGetLocalOption(key: _kOptFollowClientResolutionScale);
-  if (v == '75') return 0.75;
-  if (v == '50') return 0.50;
-  return 1.0;
+(int, int)? getLastSavedResolution() {
+  final raw = bind.mainGetLocalOption(key: _kOptLastSavedResolution).trim();
+  final parts = raw.split('x');
+  if (parts.length != 2) return null;
+  final w = int.tryParse(parts[0]);
+  final h = int.tryParse(parts[1]);
+  if (w == null || h == null || w < 320 || h < 240) return null;
+  return (w, h);
+}
+
+void saveLastResolution(int w, int h) {
+  bind.mainSetLocalOption(key: _kOptLastSavedResolution, value: '${w}x${h}');
 }
 
 (int, int) getClientPhysicalResolution({double scale = 1.0}) {
@@ -1978,28 +1986,10 @@ double getFollowClientResolutionScale() {
   );
 }
 
-Resolution _findClosestResolution(
-    List<Resolution> resolutions, int targetW, int targetH) {
-  final targetRatio = targetW / targetH;
-  final targetArea = targetW * targetH;
-  var best = resolutions.first;
-  double bestScore = double.infinity;
-  for (final r in resolutions) {
-    if (r.width <= 0 || r.height <= 0) continue;
-    final ratioDiff = ((r.width / r.height) - targetRatio).abs();
-    final areaDiff = ((r.width * r.height) - targetArea).abs() / targetArea;
-    final score = ratioDiff * 10.0 + areaDiff;
-    if (score < bestScore) {
-      bestScore = score;
-      best = r;
-    }
-  }
-  return best;
-}
-
 Future<void> applyFollowClientResolution(
   FFI ffi, {
-  double? scale,
+  int? width,
+  int? height,
   bool autoMode = false,
 }) async {
   final ffiModel = ffi.ffiModel;
@@ -2007,23 +1997,13 @@ Future<void> applyFollowClientResolution(
   final display = pi.tryGetDisplayIfNotAllDisplay(display: pi.currentDisplay);
   if (!ffiModel.keyboard || display == null) return;
 
-  final s = scale ?? getFollowClientResolutionScale();
-  final (targetW, targetH) = getClientPhysicalResolution(scale: s);
-
-  final exactSupported =
-      pi.resolutions.any((r) => r.width == targetW && r.height == targetH);
-
-  int sendW = targetW;
-  int sendH = targetH;
-  bool usedFallback = false;
-
-  // Only RustDeskIdd supports arbitrary resolutions outside pi.resolutions.
-  // Amyuni IDD and physical monitors only accept modes listed in pi.resolutions.
-  if (!exactSupported && !pi.isRustDeskIdd && pi.resolutions.isNotEmpty) {
-    final best = _findClosestResolution(pi.resolutions, targetW, targetH);
-    sendW = best.width;
-    sendH = best.height;
-    usedFallback = true;
+  int? sendW = width;
+  int? sendH = height;
+  if (sendW == null || sendH == null) {
+    final saved = getLastSavedResolution();
+    if (saved == null) return;
+    sendW = saved.$1;
+    sendH = saved.$2;
   }
 
   if (display.width == sendW && display.height == sendH) {
@@ -2041,13 +2021,7 @@ Future<void> applyFollowClientResolution(
   );
 
   if (!autoMode) {
-    if (!usedFallback) {
-      showToast('已切换分辨率为 ${sendW}x${sendH}');
-    } else {
-      showToast('当前显示器不支持 ${targetW}x${targetH}，已切换至最接近的 ${sendW}x${sendH}');
-    }
-  } else if (usedFallback) {
-    showToast('已自动匹配最接近分辨率 ${sendW}x${sendH}');
+    showToast('已切换分辨率为 ${sendW}x${sendH}');
   }
 }
 
@@ -2069,12 +2043,12 @@ TTextMenu? getResolutionMenu(FFI ffi, String id) {
         final children = <Widget>[];
         if (isAndroid) {
           final presets = [
-            ('100', 1.0, '跟随本机原生'),
-            ('75', 0.75, '跟随本机 75%'),
-            ('50', 0.50, '跟随本机 50%'),
+            (1.0, '跟随本机原生'),
+            (0.75, '跟随本机 75%'),
+            (0.50, '跟随本机 50%'),
           ];
           for (final p in presets) {
-            final (w, h) = getClientPhysicalResolution(scale: p.$2);
+            final (w, h) = getClientPhysicalResolution(scale: p.$1);
             final selected = currentRes == '${w}x${h}';
             children.add(ListTile(
               dense: true,
@@ -2086,12 +2060,12 @@ TTextMenu? getResolutionMenu(FFI ffi, String id) {
                 size: 20,
                 color: selected ? Theme.of(context).colorScheme.primary : null,
               ),
-              title: Text('${p.$3} (${w}x${h})'),
+              title: Text('${p.$2} (${w}x${h})'),
               onTap: () {
                 close();
-                bind.mainSetLocalOption(
-                    key: _kOptFollowClientResolutionScale, value: p.$1);
-                applyFollowClientResolution(ffi, scale: p.$2, autoMode: false);
+                saveLastResolution(w, h);
+                applyFollowClientResolution(ffi,
+                    width: w, height: h, autoMode: false);
               },
             ));
           }
@@ -2106,6 +2080,9 @@ TTextMenu? getResolutionMenu(FFI ffi, String id) {
                   currentRes,
                   (value) {
                     close();
+                    if (isAndroid) {
+                      saveLastResolution(e.width, e.height);
+                    }
                     bind.sessionChangeResolution(
                       sessionId: ffi.sessionId,
                       display: pi.currentDisplay,

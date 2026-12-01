@@ -8,7 +8,7 @@ import 'package:path_provider/path_provider.dart';
 
 import '../../common.dart';
 
-const String kCustomBuildTag = 'v1.5.3-android-trackpad-7';
+const String kCustomBuildTag = 'v1.5.3-android-trackpad-8';
 const String kGithubReleaseApiUrl =
     'https://api.github.com/repos/MgO-yhm/rustdesk/releases/latest';
 
