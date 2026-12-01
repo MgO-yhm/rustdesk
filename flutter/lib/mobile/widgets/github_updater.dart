@@ -8,9 +8,28 @@ import 'package:path_provider/path_provider.dart';
 
 import '../../common.dart';
 
-const String kCustomBuildTag = 'v1.5.3-android-trackpad-5';
+const String kCustomBuildTag = 'v1.5.3-android-trackpad-6';
 const String kGithubReleaseApiUrl =
     'https://api.github.com/repos/MgO-yhm/rustdesk/releases/latest';
+
+Future<String?> fetchNewerGithubReleaseTag() async {
+  try {
+    final resp = await http.get(
+      Uri.parse(kGithubReleaseApiUrl),
+      headers: const {
+        'Accept': 'application/vnd.github+json',
+        'User-Agent': 'RustDesk-Android-Updater',
+      },
+    ).timeout(const Duration(seconds: 12));
+    if (resp.statusCode != 200) return null;
+    final data = jsonDecode(resp.body) as Map<String, dynamic>;
+    final remoteTag = (data['tag_name'] as String?) ?? '';
+    if (remoteTag.isNotEmpty && _isRemoteNewer(remoteTag, kCustomBuildTag)) {
+      return remoteTag;
+    }
+  } catch (_) {}
+  return null;
+}
 
 int? _extractBuildNumber(String tag) {
   final match = RegExp(r'-(\d+)$').firstMatch(tag.trim());

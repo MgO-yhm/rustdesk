@@ -247,12 +247,35 @@ class _RemotePageState extends State<RemotePage> with WidgetsBindingObserver {
         _registerMobileChatShortcut();
         registerToolbarShortcuts(context, widget.id, gFFI);
         _syncAndroidPointerCapture();
-        if (isAndroid && isAutoFollowClientResolutionEnabled()) {
-          Timer(const Duration(milliseconds: 350), () {
-            if (mounted) {
-              applyFollowClientResolution(gFFI, autoMode: true);
-            }
-          });
+        if (isAndroid) {
+          bool triggeredVirtualOnly = false;
+          if (isAutoVirtualDisplayOnlyEnabled() &&
+              !gFFI.ffiModel.viewOnly &&
+              gFFI.ffiModel.pi.features.privacyMode &&
+              supportsVirtualDisplayOnly(gFFI) &&
+              PrivacyModeState.find(widget.id).isEmpty) {
+            triggeredVirtualOnly = true;
+            Timer(const Duration(milliseconds: 300), () {
+              if (!mounted || gFFI.closed) return;
+              if (PrivacyModeState.find(widget.id).isEmpty) {
+                togglePrivacyModeTime = DateTime.now();
+                bind.sessionTogglePrivacyMode(
+                  sessionId: gFFI.sessionId,
+                  implKey: kPrivacyModeImplVirtualDisplay,
+                  on: true,
+                );
+                showToast('已自动开启「仅在虚拟显示器显示」');
+              }
+            });
+          }
+          if (isAutoFollowClientResolutionEnabled()) {
+            Timer(Duration(milliseconds: triggeredVirtualOnly ? 2800 : 350),
+                () {
+              if (mounted && !gFFI.closed) {
+                applyFollowClientResolution(gFFI, autoMode: true);
+              }
+            });
+          }
         }
       }
     });
@@ -1779,6 +1802,23 @@ void showOptions(
   });
 }
 
+const String _kOptAutoVirtualDisplayOnly = 'auto-virtual-display-only';
+
+bool isAutoVirtualDisplayOnlyEnabled() {
+  return bind.mainGetLocalOption(key: _kOptAutoVirtualDisplayOnly) != 'N';
+}
+
+bool supportsVirtualDisplayOnly(FFI ffi) {
+  final privacyModeImpls = ffi.ffiModel.pi
+      .platformAdditions[kPlatformAdditionsSupportedPrivacyModeImpl]
+      as List<dynamic>?;
+  return privacyModeImpls?.any((e) =>
+          e is List &&
+          e.isNotEmpty &&
+          e[0] == kPrivacyModeImplVirtualDisplay) ??
+      false;
+}
+
 TTextMenu? getVirtualDisplayMenu(FFI ffi, String id) {
   if (!showVirtualDisplayMenu(ffi)) {
     return null;
@@ -1790,55 +1830,68 @@ TTextMenu? getVirtualDisplayMenu(FFI ffi, String id) {
         final children = getVirtualDisplayMenuChildren(ffi, id, close);
         final privacyModeState = PrivacyModeState.find(id);
         final pi = ffi.ffiModel.pi;
-        final privacyModeImpls =
-            pi.platformAdditions[kPlatformAdditionsSupportedPrivacyModeImpl]
-                as List<dynamic>?;
-        final supportsVirtualOnly = privacyModeImpls?.any((e) =>
-                e is List &&
-                e.isNotEmpty &&
-                e[0] == kPrivacyModeImplVirtualDisplay) ??
-            false;
+        final supportsVirtualOnly = supportsVirtualDisplayOnly(ffi);
         final canToggleVirtualOnly = !ffi.ffiModel.viewOnly &&
             (pi.features.privacyMode || privacyModeState.isNotEmpty);
+        final rxAutoVirtualOnly = isAutoVirtualDisplayOnlyEnabled().obs;
         final virtualOnlyWidget = supportsVirtualOnly
-            ? Obx(() {
-                final isVirtualOnlyOn =
-                    privacyModeState.value == kPrivacyModeImplVirtualDisplay;
-                return SwitchListTile(
-                  contentPadding: EdgeInsets.zero,
-                  title: const Text('仅在虚拟显示器显示'),
-                  subtitle: Text(
-                    isVirtualOnlyOn
-                        ? '已关闭实体屏，关闭开关或断开连接后自动恢复'
-                        : '自动创建虚拟屏并关闭实体屏（推荐）',
-                    style: const TextStyle(fontSize: 12),
-                  ),
-                  value: isVirtualOnlyOn,
-                  onChanged: canToggleVirtualOnly
-                      ? (v) {
-                          togglePrivacyModeTime = DateTime.now();
-                          bind.sessionTogglePrivacyMode(
-                            sessionId: ffi.sessionId,
-                            implKey: kPrivacyModeImplVirtualDisplay,
-                            on: v,
-                          );
-                          close();
-                          showToast(v
-                              ? '正在切换为仅在虚拟显示器显示...'
-                              : '正在恢复实体显示器...');
-                          if (v && isAutoFollowClientResolutionEnabled()) {
-                            Future.delayed(const Duration(milliseconds: 2500),
-                                () {
-                              if (!ffi.closed) {
-                                applyFollowClientResolution(ffi,
-                                    autoMode: true);
+            ? Column(
+                mainAxisSize: MainAxisSize.min,
+                children: [
+                  Obx(() {
+                    final isVirtualOnlyOn = privacyModeState.value ==
+                        kPrivacyModeImplVirtualDisplay;
+                    return SwitchListTile(
+                      contentPadding: EdgeInsets.zero,
+                      title: const Text('仅在虚拟显示器显示'),
+                      subtitle: Text(
+                        isVirtualOnlyOn
+                            ? '已关闭实体屏，关闭开关或断开连接后自动恢复'
+                            : '自动创建虚拟屏并关闭实体屏（推荐）',
+                        style: const TextStyle(fontSize: 12),
+                      ),
+                      value: isVirtualOnlyOn,
+                      onChanged: canToggleVirtualOnly
+                          ? (v) {
+                              togglePrivacyModeTime = DateTime.now();
+                              bind.sessionTogglePrivacyMode(
+                                sessionId: ffi.sessionId,
+                                implKey: kPrivacyModeImplVirtualDisplay,
+                                on: v,
+                              );
+                              close();
+                              showToast(v
+                                  ? '正在切换为仅在虚拟显示器显示...'
+                                  : '正在恢复实体显示器...');
+                              if (v && isAutoFollowClientResolutionEnabled()) {
+                                Future.delayed(
+                                    const Duration(milliseconds: 2500), () {
+                                  if (!ffi.closed) {
+                                    applyFollowClientResolution(ffi,
+                                        autoMode: true);
+                                  }
+                                });
                               }
-                            });
-                          }
-                        }
-                      : null,
-                );
-              })
+                            }
+                          : null,
+                    );
+                  }),
+                  Obx(() => CheckboxListTile(
+                        contentPadding: EdgeInsets.zero,
+                        visualDensity: VisualDensity.compact,
+                        title: const Text('连接时默认开启「仅在虚拟显示器显示」',
+                            style: TextStyle(fontSize: 13)),
+                        value: rxAutoVirtualOnly.value,
+                        onChanged: (v) {
+                          if (v == null) return;
+                          rxAutoVirtualOnly.value = v;
+                          bind.mainSetLocalOption(
+                              key: _kOptAutoVirtualDisplayOnly,
+                              value: v ? 'Y' : 'N');
+                        },
+                      )),
+                ],
+              )
             : const SizedBox.shrink();
         return CustomAlertDialog(
           title: Text(translate('Virtual display')),
@@ -1888,12 +1941,44 @@ double getFollowClientResolutionScale() {
 
 (int, int) getClientPhysicalResolution({double scale = 1.0}) {
   final view = WidgetsBinding.instance.platformDispatcher.views.first;
-  final physicalSize = view.physicalSize;
+  final displaySize = view.display.size;
+  final windowSize = view.physicalSize;
+  double baseW = displaySize.width > 0 ? displaySize.width : windowSize.width;
+  double baseH = displaySize.height > 0 ? displaySize.height : windowSize.height;
+  final windowIsLandscape = windowSize.width >= windowSize.height;
+  if (windowIsLandscape && baseW < baseH) {
+    final tmp = baseW;
+    baseW = baseH;
+    baseH = tmp;
+  } else if (!windowIsLandscape && baseW > baseH) {
+    final tmp = baseW;
+    baseW = baseH;
+    baseH = tmp;
+  }
   int roundEven(double v) => ((v / 2.0).round() * 2).clamp(640, 7680);
   return (
-    roundEven(physicalSize.width * scale),
-    roundEven(physicalSize.height * scale),
+    roundEven(baseW * scale),
+    roundEven(baseH * scale),
   );
+}
+
+Resolution _findClosestResolution(
+    List<Resolution> resolutions, int targetW, int targetH) {
+  final targetRatio = targetW / targetH;
+  final targetArea = targetW * targetH;
+  var best = resolutions.first;
+  double bestScore = double.infinity;
+  for (final r in resolutions) {
+    if (r.width <= 0 || r.height <= 0) continue;
+    final ratioDiff = ((r.width / r.height) - targetRatio).abs();
+    final areaDiff = ((r.width * r.height) - targetArea).abs() / targetArea;
+    final score = ratioDiff * 10.0 + areaDiff;
+    if (score < bestScore) {
+      bestScore = score;
+      best = r;
+    }
+  }
+  return best;
 }
 
 Future<void> applyFollowClientResolution(
@@ -1908,15 +1993,7 @@ Future<void> applyFollowClientResolution(
 
   final s = scale ?? getFollowClientResolutionScale();
   final (targetW, targetH) = getClientPhysicalResolution(scale: s);
-  if (display.width == targetW && display.height == targetH) {
-    return;
-  }
 
-  final privacyModeState = PrivacyModeState.find(ffi.id);
-  final isVirtual = display.isVirtualDisplayResolution ||
-      pi.RustDeskVirtualDisplays.isNotEmpty ||
-      pi.amyuniVirtualDisplayCount > 0 ||
-      privacyModeState.value == kPrivacyModeImplVirtualDisplay;
   final exactSupported =
       pi.resolutions.any((r) => r.width == targetW && r.height == targetH);
 
@@ -1924,34 +2001,19 @@ Future<void> applyFollowClientResolution(
   int sendH = targetH;
   bool usedFallback = false;
 
-  if (!exactSupported && !isVirtual) {
-    if (!autoMode) {
-      showToast(
-          '当前实体屏不支持 ${targetW}x${targetH}，请先开启「仅在虚拟显示器显示」');
-      return;
-    }
-    if (pi.resolutions.isNotEmpty) {
-      final targetRatio = targetW / targetH;
-      final targetArea = targetW * targetH;
-      var best = pi.resolutions.first;
-      double bestScore = double.infinity;
-      for (final r in pi.resolutions) {
-        if (r.width <= 0 || r.height <= 0) continue;
-        final ratioDiff = ((r.width / r.height) - targetRatio).abs();
-        final areaDiff = ((r.width * r.height) - targetArea).abs() / targetArea;
-        final score = ratioDiff * 10.0 + areaDiff;
-        if (score < bestScore) {
-          bestScore = score;
-          best = r;
-        }
-      }
-      sendW = best.width;
-      sendH = best.height;
-      usedFallback = true;
-    }
+  // Only RustDeskIdd supports arbitrary resolutions outside pi.resolutions.
+  // Amyuni IDD and physical monitors only accept modes listed in pi.resolutions.
+  if (!exactSupported && !pi.isRustDeskIdd && pi.resolutions.isNotEmpty) {
+    final best = _findClosestResolution(pi.resolutions, targetW, targetH);
+    sendW = best.width;
+    sendH = best.height;
+    usedFallback = true;
   }
 
   if (display.width == sendW && display.height == sendH) {
+    if (!autoMode) {
+      showToast('当前已是 ${sendW}x${sendH}');
+    }
     return;
   }
 
@@ -1963,10 +2025,10 @@ Future<void> applyFollowClientResolution(
   );
 
   if (!autoMode) {
-    if (isVirtual || exactSupported) {
+    if (!usedFallback) {
       showToast('已切换分辨率为 ${sendW}x${sendH}');
     } else {
-      showToast('已请求切换为 ${sendW}x${sendH}（如物理屏不支持，请先在电视菜单中开启虚拟显示器）');
+      showToast('当前显示器不支持 ${targetW}x${targetH}，已切换至最接近的 ${sendW}x${sendH}');
     }
   } else if (usedFallback) {
     showToast('已自动匹配最接近分辨率 ${sendW}x${sendH}');
@@ -1997,12 +2059,19 @@ TTextMenu? getResolutionMenu(FFI ffi, String id) {
           ];
           for (final p in presets) {
             final (w, h) = getClientPhysicalResolution(scale: p.$2);
-            final label = '${p.$3} (${w}x${h})';
-            children.add(getRadio<String>(
-              Text(label),
-              '${w}x${h}',
-              currentRes,
-              (value) {
+            final selected = currentRes == '${w}x${h}';
+            children.add(ListTile(
+              dense: true,
+              contentPadding: const EdgeInsets.symmetric(horizontal: 4),
+              leading: Icon(
+                selected
+                    ? Icons.radio_button_checked
+                    : Icons.radio_button_unchecked,
+                size: 20,
+                color: selected ? Theme.of(context).colorScheme.primary : null,
+              ),
+              title: Text('${p.$3} (${w}x${h})'),
+              onTap: () {
                 close();
                 bind.mainSetLocalOption(
                     key: _kOptFollowClientResolutionScale, value: p.$1);
