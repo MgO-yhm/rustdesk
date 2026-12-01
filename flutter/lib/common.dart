@@ -4106,8 +4106,29 @@ void earlyAssert() {
   assert('\1' == '1');
 }
 
+void _applyAndroidPerfDefaultsOnce() async {
+  if (!isAndroid) return;
+  const flagKey = 'perf-defaults-v9';
+  if (bind.mainGetLocalOption(key: flagKey) == 'Y') return;
+  try {
+    await mainSetBoolOption(kOptionEnableHwcodec, true);
+    await mainSetLocalBoolOption(kOptionEnableIpv6Punch, true);
+    await mainSetLocalBoolOption(kOptionEnableUdpPunch, true);
+    await mainSetLocalBoolOption(kOptionEnableTcpPunch, true);
+    await mainSetLocalBoolOption(kOptionEnableWebrtc, true);
+    final curCodec =
+        bind.mainGetUserDefaultOption(key: kOptionCodecPreference);
+    if (curCodec.isEmpty || curCodec == 'auto' || curCodec == 'av1') {
+      await bind.mainSetUserDefaultOption(
+          key: kOptionCodecPreference, value: 'h265');
+    }
+    bind.mainSetLocalOption(key: flagKey, value: 'Y');
+  } catch (_) {}
+}
+
 void checkUpdate() {
   if (!isWeb) {
+    _applyAndroidPerfDefaultsOnce();
     if (!bind.isCustomClient()) {
       Timer(const Duration(seconds: 2), () async {
         final newerTag = await fetchNewerGithubReleaseTag();

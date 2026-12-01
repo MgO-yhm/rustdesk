@@ -141,10 +141,15 @@ class _RemotePageState extends State<RemotePage> with WidgetsBindingObserver {
     _setAndroidPointerCapture(shouldCapture);
   }
 
-  Future<void> _toggleDesktopTakeover([bool? forceValue]) async {
+  static const String _kOptDesktopTakeoverMode = 'desktop-takeover-mode';
+  static const String _kOptLockCanvas = 'lock-canvas';
+
+  Future<void> _toggleDesktopTakeover([bool? forceValue, bool silent = false]) async {
     if (!isAndroid) return;
     final next = forceValue ?? !inputModel.desktopTakeoverMode.value;
     inputModel.desktopTakeoverMode.value = next;
+    bind.mainSetLocalOption(
+        key: _kOptDesktopTakeoverMode, value: next ? 'Y' : 'N');
     if (next) {
       if (_showEdit) {
         setState(() => _showEdit = false);
@@ -159,15 +164,19 @@ class _RemotePageState extends State<RemotePage> with WidgetsBindingObserver {
             'set_pointer_capture', true);
         a11yOpen = res == true;
       } catch (_) {}
-      if (a11yOpen) {
-        showToast('已开启键鼠/触控板全权接管（按 Ctrl+Alt+Q 或触屏点底部图标退出）');
-      } else {
-        showToast(
-            '已开启键鼠/触控板全权接管（按 Ctrl+Alt+Q 退出；在系统无障碍开启 RustDesk 可拦截平板 Alt+Tab）');
+      if (!silent) {
+        if (a11yOpen) {
+          showToast('已开启键鼠/触控板全权接管（按 Ctrl+Alt+Q 或触屏点底部图标退出）');
+        } else {
+          showToast(
+              '已开启键鼠/触控板全权接管（按 Ctrl+Alt+Q 退出；在系统无障碍开启 RustDesk 可拦截平板 Alt+Tab）');
+        }
       }
     } else {
       _setAndroidPointerCapture(false);
-      showToast('已关闭键鼠/触控板全权接管');
+      if (!silent) {
+        showToast('已关闭键鼠/触控板全权接管');
+      }
     }
   }
 
@@ -213,6 +222,8 @@ class _RemotePageState extends State<RemotePage> with WidgetsBindingObserver {
               .handleAndroidCapturedPointer(call.arguments as Map);
         } else if (call.method == 'takeover_changed') {
           final v = call.arguments == true;
+          bind.mainSetLocalOption(
+              key: _kOptDesktopTakeoverMode, value: v ? 'Y' : 'N');
           if (inputModel.desktopTakeoverMode.value != v) {
             inputModel.desktopTakeoverMode.value = v;
             showToast(v ? '已开启键鼠/触控板全权接管' : '已关闭键鼠/触控板全权接管');
@@ -248,6 +259,18 @@ class _RemotePageState extends State<RemotePage> with WidgetsBindingObserver {
         registerToolbarShortcuts(context, widget.id, gFFI);
         _syncAndroidPointerCapture();
         if (isAndroid) {
+          if (bind.mainGetLocalOption(key: _kOptLockCanvas) == 'Y') {
+            gFFI.canvasModel.setLocked(true);
+          }
+          if (bind.mainGetLocalOption(key: _kOptDesktopTakeoverMode) == 'Y' &&
+              !gFFI.ffiModel.viewOnly &&
+              gFFI.ffiModel.keyboard) {
+            Timer(const Duration(milliseconds: 250), () {
+              if (mounted && !gFFI.closed) {
+                _toggleDesktopTakeover(true, true);
+              }
+            });
+          }
           bool triggeredVirtualOnly = false;
           if (isAutoVirtualDisplayOnlyEnabled() &&
               !gFFI.ffiModel.viewOnly &&
@@ -1643,7 +1666,14 @@ void showOptions(
         TToggleMenu(
             child: Text(translate('Lock canvas')),
             value: gFFI.canvasModel.locked,
-            onChanged: (value) => gFFI.canvasModel.setLocked(value == true)));
+            onChanged: (value) {
+              final locked = value == true;
+              gFFI.canvasModel.setLocked(locked);
+              if (isAndroid) {
+                bind.mainSetLocalOption(
+                    key: 'lock-canvas', value: locked ? 'Y' : 'N');
+              }
+            }));
   }
 
   List<TToggleMenu> privacyModeList = [];
