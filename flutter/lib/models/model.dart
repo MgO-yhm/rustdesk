@@ -2559,6 +2559,7 @@ class CanvasModel with ChangeNotifier {
   }
 
   void moveDesktopMouse(double x, double y) {
+    if (isMobile) return;
     if (size.width == 0 || size.height == 0) {
       return;
     }
@@ -2713,10 +2714,8 @@ class CanvasModel with ChangeNotifier {
   }
 
   panX(double dx) {
+    if (isMobile) return;
     _x += dx;
-    if (isMobile) {
-      isMobileCanvasChanged = true;
-    }
     notifyListeners();
   }
 
@@ -2730,17 +2729,14 @@ class CanvasModel with ChangeNotifier {
   }
 
   panY(double dy) {
+    if (isMobile) return;
     _y += dy;
-    if (isMobile) {
-      isMobileCanvasChanged = true;
-    }
     notifyListeners();
   }
 
   // mobile only
   updateScale(double v, Offset focalPoint) {
     if (parent.target?.imageModel.image == null) return;
-    final s = _scale;
     _scale *= v;
     final maxs = parent.target?.imageModel.maxScale ?? 1;
     final mins = parent.target?.imageModel.minScale ?? 1;
@@ -2748,12 +2744,9 @@ class CanvasModel with ChangeNotifier {
     if (_scale < mins) _scale = mins;
     if ((_scale - mins).abs() < 0.01) {
       _scale = mins;
-      _resetCanvasOffset(getDisplayWidth(), getDisplayHeight());
-    } else {
-      _x = focalPoint.dx - (focalPoint.dx - _x) / s * _scale;
-      final adjust = getAdjustY();
-      _y = focalPoint.dy - adjust - (focalPoint.dy - _y - adjust) / s * _scale;
     }
+    // Lock canvas position on mobile: always keep centered, no panning displacement.
+    _resetCanvasOffset(getDisplayWidth(), getDisplayHeight());
     if (isMobile) {
       isMobileCanvasChanged = true;
     }

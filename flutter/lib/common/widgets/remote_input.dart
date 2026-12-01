@@ -92,9 +92,14 @@ class _RawTouchGestureDetectorRegionState
   int _cacheLongPressPositionTs = 0;
   double _mouseScrollIntegral = 0; // mouse scroll speed controller
   double _scale = 1;
-  // Mobile two-finger gesture mode: 'none', 'scale', or 'scroll'
-  String _mobileTwoFingerMode = 'none';
-  double _twoFingerPanAccum = 0.0;
+  bool _scaleResetTriggered = false;
+  // Low-level two-finger touch tracker for reliable global wheel scrolling
+  final Map<int, Offset> _touchPointers = {};
+  double? _twoTouchInitialDist;
+  Offset? _twoTouchInitialCenter;
+  Offset? _twoTouchLastCenter;
+  String _twoTouchAction = 'none'; // 'none' | 'scale' | 'scroll'
+  double _twoTouchScrollAccum = 0.0;
 
   // Workaround tap down event when two fingers are used to scale(mobile)
   TapDownDetails? _lastTapDownDetails;
@@ -120,11 +125,93 @@ class _RawTouchGestureDetectorRegionState
   SessionID get sessionId => ffi.sessionId;
   bool get canvasLocked => isMobile && ffi.canvasModel.locked;
 
+  void _resetTwoTouchTracker() {
+    _twoTouchInitialDist = null;
+    _twoTouchInitialCenter = null;
+    _twoTouchLastCenter = null;
+    _twoTouchAction = 'none';
+    _twoTouchScrollAccum = 0.0;
+  }
+
+  void _onRawTouchDown(PointerDownEvent e) {
+    if (!isMobile || e.kind != PointerDeviceKind.touch) return;
+    _touchPointers[e.pointer] = e.localPosition;
+    if (_touchPointers.length == 2) {
+      final pts = _touchPointers.values.toList();
+      _twoTouchInitialDist = (pts[0] - pts[1]).distance;
+      final center = (pts[0] + pts[1]) / 2.0;
+      _twoTouchInitialCenter = center;
+      _twoTouchLastCenter = center;
+      _twoTouchAction = 'none';
+      _twoTouchScrollAccum = 0.0;
+    } else if (_touchPointers.length != 2) {
+      _resetTwoTouchTracker();
+    }
+  }
+
+  void _onRawTouchMove(PointerMoveEvent e) {
+    if (!isMobile || e.kind != PointerDeviceKind.touch) return;
+    if (!_touchPointers.containsKey(e.pointer)) return;
+    _touchPointers[e.pointer] = e.localPosition;
+    if (_touchPointers.length != 2) return;
+
+    final pts = _touchPointers.values.toList();
+    final dist = (pts[0] - pts[1]).distance;
+    final center = (pts[0] + pts[1]) / 2.0;
+    final initDist = _twoTouchInitialDist ?? dist;
+    final initCenter = _twoTouchInitialCenter ?? center;
+    final lastCenter = _twoTouchLastCenter ?? center;
+
+    if (_twoTouchAction == 'none') {
+      final ratio = initDist > 1.0 ? dist / initDist : 1.0;
+      if ((ratio - 1.0).abs() > 0.16) {
+        _twoTouchAction = 'scale';
+      } else if ((center - initCenter).distance > 12.0 &&
+          !ffi.ffiModel.isPeerAndroid) {
+        _twoTouchAction = 'scroll';
+      }
+    }
+
+    if (_twoTouchAction == 'scroll') {
+      final dy = center.dy - lastCenter.dy;
+      _twoTouchScrollAccum += dy / 8.0;
+      if (_twoTouchScrollAccum >= 1.0) {
+        final steps = _twoTouchScrollAccum.floor();
+        _twoTouchScrollAccum -= steps;
+        for (var i = 0; i < steps; i++) {
+          inputModel.scroll(1);
+        }
+      } else if (_twoTouchScrollAccum <= -1.0) {
+        final steps = (-_twoTouchScrollAccum).floor();
+        _twoTouchScrollAccum += steps;
+        for (var i = 0; i < steps; i++) {
+          inputModel.scroll(-1);
+        }
+      }
+    }
+    _twoTouchLastCenter = center;
+  }
+
+  void _onRawTouchUpOrCancel(int pointer) {
+    if (_touchPointers.remove(pointer) != null) {
+      if (_touchPointers.length != 2) {
+        _resetTwoTouchTracker();
+      }
+    }
+  }
+
   @override
   Widget build(BuildContext context) {
-    return RawGestureDetector(
-      child: widget.child,
-      gestures: makeGestures(context),
+    return Listener(
+      behavior: HitTestBehavior.translucent,
+      onPointerDown: _onRawTouchDown,
+      onPointerMove: _onRawTouchMove,
+      onPointerUp: (e) => _onRawTouchUpOrCancel(e.pointer),
+      onPointerCancel: (e) => _onRawTouchUpOrCancel(e.pointer),
+      child: RawGestureDetector(
+        child: widget.child,
+        gestures: makeGestures(context),
+      ),
     );
   }
 
@@ -449,13 +536,11 @@ class _RawTouchGestureDetectorRegionState
     _touchModePanStarted = false;
   }
 
-  // scale + two-finger scroll event
+  // scale event (mobile canvas position locked; fast/large pinch-in resets canvas)
   onTwoFingerScaleStart(ScaleStartDetails d) {
     _lastTapDownDetails = null;
     _scale = 1.0;
-    _mobileTwoFingerMode = 'none';
-    _twoFingerPanAccum = 0.0;
-    _mouseScrollIntegral = 0.0;
+    _scaleResetTriggered = false;
     if (isNotTouchBasedDevice()) {
       return;
     }
@@ -493,49 +578,30 @@ class _RawTouchGestureDetectorRegionState
                     .toJson()));
       }
     } else {
-      // Mobile: distinguish pinch-to-zoom vs two-finger swipe (mouse wheel).
-      // Never pan the canvas arbitrarily so the screen stays rock-solid.
-      if (_mobileTwoFingerMode == 'none') {
-        _twoFingerPanAccum += d.focalPointDelta.distance;
-        if ((d.scale - 1.0).abs() > 0.08) {
-          _mobileTwoFingerMode = 'scale';
-        } else if (_twoFingerPanAccum > 10.0 && !ffi.ffiModel.isPeerAndroid) {
-          _mobileTwoFingerMode = 'scroll';
-        }
+      // Mobile: ignore when two-finger swipe is actively scrolling wheel.
+      if (_twoTouchAction == 'scroll' || _scaleResetTriggered) {
+        _scale = d.scale;
+        return;
       }
-
-      if (_mobileTwoFingerMode == 'scale') {
-        if (!canvasLocked) {
-          ffi.canvasModel.updateScale(d.scale / _scale, d.focalPoint);
+      if (!canvasLocked && (d.scale - 1.0).abs() > 0.14) {
+        final stepRatio = _scale > 0 ? d.scale / _scale : 1.0;
+        // Fast or large pinch-shrink triggers full canvas reset.
+        if (d.scale < 0.72 || stepRatio < 0.84) {
+          _scaleResetTriggered = true;
+          _scale = d.scale;
+          ffi.canvasModel.reset();
+          showToast('已重置画布');
+          return;
         }
-        _scale = d.scale;
-      } else if (_mobileTwoFingerMode == 'scroll') {
-        _mouseScrollIntegral += d.focalPointDelta.dy / 6.0;
-        if (_mouseScrollIntegral >= 1.0) {
-          final steps = _mouseScrollIntegral.floor();
-          _mouseScrollIntegral -= steps;
-          for (var i = 0; i < steps; i++) {
-            await inputModel.scroll(1);
-          }
-        } else if (_mouseScrollIntegral <= -1.0) {
-          final steps = (-_mouseScrollIntegral).floor();
-          _mouseScrollIntegral += steps;
-          for (var i = 0; i < steps; i++) {
-            await inputModel.scroll(-1);
-          }
-        }
-        _scale = d.scale;
-      } else {
-        _scale = d.scale;
+        ffi.canvasModel.updateScale(stepRatio, d.focalPoint);
       }
+      _scale = d.scale;
     }
   }
 
   onTwoFingerScaleEnd(ScaleEndDetails d) async {
-    final prevMode = _mobileTwoFingerMode;
-    _mobileTwoFingerMode = 'none';
-    _twoFingerPanAccum = 0.0;
-    _mouseScrollIntegral = 0.0;
+    final wasReset = _scaleResetTriggered;
+    _scaleResetTriggered = false;
     if (isNotTouchBasedDevice()) {
       return;
     }
@@ -548,9 +614,15 @@ class _RawTouchGestureDetectorRegionState
     } else {
       // mobile
       _scale = 1;
-    }
-    if (!isSpecialHoldDragActive && prevMode == 'scale') {
-      await inputModel.sendMouse('up', MouseButtons.left);
+      if (!wasReset &&
+          !canvasLocked &&
+          d.pointerCount == 0 &&
+          _twoTouchAction == 'scale') {
+        final mins = ffi.imageModel.minScale;
+        if ((ffi.canvasModel.scale - mins).abs() < 0.03) {
+          ffi.canvasModel.reset();
+        }
+      }
     }
   }
 
