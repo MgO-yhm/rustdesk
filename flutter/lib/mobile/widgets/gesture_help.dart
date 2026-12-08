@@ -35,6 +35,7 @@ class GestureIcons {
 }
 
 typedef OnTouchModeChange = void Function(bool);
+typedef OnPointerModeChange = void Function(bool touchMode, bool pointerMode);
 
 class GestureHelp extends StatefulWidget {
   GestureHelp(
@@ -42,27 +43,34 @@ class GestureHelp extends StatefulWidget {
       required this.touchMode,
       required this.onTouchModeChange,
       required this.virtualMouseMode,
+      this.pointerMode = false,
+      this.onPointerModeChange,
       this.inputModel})
       : super(key: key);
   final bool touchMode;
+  final bool pointerMode;
   final OnTouchModeChange onTouchModeChange;
+  final OnPointerModeChange? onPointerModeChange;
   final VirtualMouseMode virtualMouseMode;
   final InputModel? inputModel;
 
   @override
   State<StatefulWidget> createState() =>
-      _GestureHelpState(touchMode, virtualMouseMode);
+      _GestureHelpState(touchMode, pointerMode, virtualMouseMode);
 }
 
 class _GestureHelpState extends State<GestureHelp> {
   late int _selectedIndex;
   late bool _touchMode;
+  late bool _pointerMode;
   final VirtualMouseMode _virtualMouseMode;
 
-  _GestureHelpState(bool touchMode, VirtualMouseMode virtualMouseMode)
+  _GestureHelpState(
+      bool touchMode, bool pointerMode, VirtualMouseMode virtualMouseMode)
       : _virtualMouseMode = virtualMouseMode {
     _touchMode = touchMode;
-    _selectedIndex = _touchMode ? 1 : 0;
+    _pointerMode = !touchMode && pointerMode;
+    _selectedIndex = _touchMode ? 1 : (_pointerMode ? 2 : 0);
   }
 
   /// Helper to exit relative mouse mode when certain conditions are met.
@@ -100,21 +108,32 @@ class _GestureHelpState extends State<GestureHelp> {
                         inactiveFgColor: Colors.white60,
                         activeBgColor: [MyTheme.accent],
                         inactiveBgColor: Theme.of(context).hintColor,
-                        totalSwitches: 2,
-                        minWidth: 150,
-                        fontSize: 15,
-                        iconSize: 18,
+                        totalSwitches: 3,
+                        minWidth: 102,
+                        fontSize: 14,
+                        iconSize: 17,
                         labels: [
                           translate("Mouse mode"),
-                          translate("Touch mode")
+                          translate("Touch mode"),
+                          '指针模式',
                         ],
-                        icons: [Icons.mouse, Icons.touch_app],
+                        icons: [
+                          Icons.mouse,
+                          Icons.touch_app,
+                          Icons.ads_click,
+                        ],
                         onToggle: (index) {
                           setState(() {
                             if (_selectedIndex != index) {
                               _selectedIndex = index ?? 0;
-                              _touchMode = index == 0 ? false : true;
-                              widget.onTouchModeChange(_touchMode);
+                              _touchMode = _selectedIndex == 1;
+                              _pointerMode = _selectedIndex == 2;
+                              if (widget.onPointerModeChange != null) {
+                                widget.onPointerModeChange!(
+                                    _touchMode, _pointerMode);
+                              } else {
+                                widget.onTouchModeChange(_touchMode);
+                              }
                               // Exit relative mouse mode when switching to touch mode
                               _exitRelativeMouseModeIf(_touchMode);
                             }
@@ -342,7 +361,40 @@ class _GestureHelpState extends State<GestureHelp> {
                     child: Wrap(
                   spacing: space,
                   runSpacing: 2 * space,
-                  children: _touchMode
+                  children: _pointerMode
+                      ? [
+                          GestureInfo(
+                              width,
+                              GestureIcons.iconGestureFDrag,
+                              '全屏单指滑动',
+                              '移动指针'),
+                          GestureInfo(
+                              width,
+                              GestureIcons.iconMobileTouch,
+                              translate("One-Finger Tap"),
+                              translate("Left Mouse")),
+                          GestureInfo(
+                              width,
+                              GestureIcons.iconGestureFdoubleTap,
+                              '双指轻触 / 长按',
+                              translate("Right Mouse")),
+                          GestureInfo(
+                              width,
+                              GestureIcons.iconGestureFSwipeRight,
+                              '按住后拖动',
+                              translate("Mouse Drag")),
+                          GestureInfo(
+                              width,
+                              GestureIcons.iconGestureFDragUpDown_,
+                              '双指上下滑动',
+                              translate("Mouse Wheel")),
+                          GestureInfo(
+                              width,
+                              GestureIcons.iconGesturePinch,
+                              '双指缩放 / 缩回重置',
+                              translate("Canvas Zoom")),
+                        ]
+                      : _touchMode
                       ? [
                           GestureInfo(
                               width,

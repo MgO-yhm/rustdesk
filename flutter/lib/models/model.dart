@@ -117,6 +117,7 @@ class FfiModel with ChangeNotifier {
   bool? _secure;
   bool? _direct;
   bool _touchMode = false;
+  bool _pointerMode = false;
   late VirtualMouseMode virtualMouseMode;
   Timer? _timer;
   Timer? _restartReconnectDelayTimer;
@@ -159,6 +160,8 @@ class FfiModel with ChangeNotifier {
   bool get inputBlocked => _inputBlocked;
 
   bool get touchMode => _touchMode;
+
+  bool get pointerMode => !isPeerAndroid && _pointerMode;
 
   bool get isPeerAndroid => _pi.platform == kPeerPlatformAndroid;
   bool get isPeerMobile => isPeerAndroid;
@@ -210,11 +213,28 @@ class FfiModel with ChangeNotifier {
     return Rect.fromLTRB(l, t, r, b);
   }
 
+  static const String _kOptPointerMode = 'touch-pointer-mode';
+
   toggleTouchMode() {
     if (!isPeerAndroid) {
       _touchMode = !_touchMode;
+      if (_touchMode) {
+        _pointerMode = false;
+        bind.mainSetLocalOption(key: _kOptPointerMode, value: 'N');
+      }
       notifyListeners();
     }
+  }
+
+  void setTouchAndPointerMode({required bool touchMode, required bool pointerMode}) {
+    if (isPeerAndroid) return;
+    _touchMode = touchMode;
+    _pointerMode = !touchMode && pointerMode;
+    bind.mainSetLocalOption(
+        key: kOptionTouchMode, value: _touchMode ? 'Y' : 'N');
+    bind.mainSetLocalOption(
+        key: _kOptPointerMode, value: _pointerMode ? 'Y' : 'N');
+    notifyListeners();
   }
 
   updatePermission(Map<String, dynamic> evt, String id) {
@@ -1396,6 +1416,7 @@ class FfiModel with ChangeNotifier {
     final connType = parent.target?.connType;
     if (isPeerAndroid) {
       _touchMode = true;
+      _pointerMode = false;
     } else {
       // `kOptionTouchMode` is originally peer option, but it is moved to local option later.
       // We check local option first, if not set, then check peer option.
@@ -1411,6 +1432,8 @@ class FfiModel with ChangeNotifier {
             sessionId: sessionId, arg: kOptionTouchMode);
         _touchMode = optSession != '';
       }
+      _pointerMode = !_touchMode &&
+          bind.mainGetLocalOption(key: _kOptPointerMode) == 'Y';
     }
     if (isMobile) {
       virtualMouseMode.loadOptions();

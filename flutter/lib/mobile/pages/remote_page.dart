@@ -834,7 +834,9 @@ class _RemotePageState extends State<RemotePage> with WidgetsBindingObserver {
                       color: Colors.white.withOpacity(0.9),
                       icon: Icon(gFFI.ffiModel.touchMode
                           ? Icons.touch_app
-                          : Icons.mouse),
+                          : (gFFI.ffiModel.pointerMode
+                              ? Icons.ads_click
+                              : Icons.mouse)),
                       onPressed: () {
                         _cancelBarAutoHideTimer();
                         setState(() => _showGestureHelp = !_showGestureHelp);
@@ -1218,10 +1220,15 @@ class _RemotePageState extends State<RemotePage> with WidgetsBindingObserver {
             padding: EdgeInsets.symmetric(vertical: 10),
             child: GestureHelp(
               touchMode: gFFI.ffiModel.touchMode,
+              pointerMode: gFFI.ffiModel.pointerMode,
               onTouchModeChange: (t) {
                 gFFI.ffiModel.toggleTouchMode();
                 final v = gFFI.ffiModel.touchMode ? 'Y' : 'N';
                 bind.mainSetLocalOption(key: kOptionTouchMode, value: v);
+              },
+              onPointerModeChange: (touchMode, pointerMode) {
+                gFFI.ffiModel.setTouchAndPointerMode(
+                    touchMode: touchMode, pointerMode: pointerMode);
               },
               virtualMouseMode: gFFI.ffiModel.virtualMouseMode,
               inputModel: gFFI.inputModel,

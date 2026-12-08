@@ -122,6 +122,7 @@ class _RawTouchGestureDetectorRegionState
   FfiModel get ffiModel => widget.ffiModel;
   InputModel get inputModel => widget.inputModel;
   bool get handleTouch => (isDesktop || isWebDesktop) || ffiModel.touchMode;
+  bool get isPointerMode => isMobile && !ffiModel.touchMode && ffiModel.pointerMode;
   SessionID get sessionId => ffi.sessionId;
   bool get canvasLocked => isMobile && ffi.canvasModel.locked;
 
@@ -429,7 +430,10 @@ class _RawTouchGestureDetectorRegionState
     }
     if (!handleTouch) {
       if (isSpecialHoldDragActive) return;
-      await ffi.cursorModel.updatePan(d.delta, d.localPosition, handleTouch);
+      final delta = isPointerMode
+          ? d.delta * inputModel.androidCursorSpeed.value
+          : d.delta;
+      await ffi.cursorModel.updatePan(delta, d.localPosition, handleTouch);
     }
   }
 
@@ -481,6 +485,9 @@ class _RawTouchGestureDetectorRegionState
         await inputModel.sendMouse('down', MouseButtons.left);
       }
       await ffi.cursorModel.move(d.localPosition.dx, d.localPosition.dy);
+    } else if (isPointerMode) {
+      // Full-screen pointer mode (virtual trackpad): never jump cursor on pan start.
+      ffi.cursorModel.ensureCursorInitialized();
     } else {
       final offset = ffi.cursorModel.offset;
       final cursorX = offset.dx;
@@ -498,7 +505,8 @@ class _RawTouchGestureDetectorRegionState
     if (isNotTouchBasedDevice()) {
       return;
     }
-    if (ffi.cursorModel.shouldBlock(d.localPosition.dx, d.localPosition.dy)) {
+    if (!isPointerMode &&
+        ffi.cursorModel.shouldBlock(d.localPosition.dx, d.localPosition.dy)) {
       return;
     }
     if (handleTouch && !_touchModePanStarted) {
@@ -508,7 +516,10 @@ class _RawTouchGestureDetectorRegionState
     if (inputModel.relativeMouseMode.value) {
       await inputModel.sendMobileRelativeMouseMove(d.delta.dx, d.delta.dy);
     } else {
-      await ffi.cursorModel.updatePan(d.delta, d.localPosition, handleTouch);
+      final delta = isPointerMode
+          ? d.delta * inputModel.androidCursorSpeed.value
+          : d.delta;
+      await ffi.cursorModel.updatePan(delta, d.localPosition, handleTouch);
     }
   }
 
