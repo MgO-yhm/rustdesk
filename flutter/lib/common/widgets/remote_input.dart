@@ -430,10 +430,16 @@ class _RawTouchGestureDetectorRegionState
     }
     if (!handleTouch) {
       if (isSpecialHoldDragActive) return;
-      final delta = isPointerMode
-          ? d.delta * inputModel.androidCursorSpeed.value
-          : d.delta;
-      await ffi.cursorModel.updatePan(delta, d.localPosition, handleTouch);
+      if (isPointerMode && inputModel.isRelativeMouseModeSupported) {
+        final speed = inputModel.androidCursorSpeed.value;
+        await inputModel.sendPointerModeRelativeMove(
+            d.delta.dx * speed, d.delta.dy * speed);
+      } else {
+        final delta = isPointerMode
+            ? d.delta * inputModel.androidCursorSpeed.value
+            : d.delta;
+        await ffi.cursorModel.updatePan(delta, d.localPosition, handleTouch);
+      }
     }
   }
 
@@ -486,8 +492,7 @@ class _RawTouchGestureDetectorRegionState
       }
       await ffi.cursorModel.move(d.localPosition.dx, d.localPosition.dy);
     } else if (isPointerMode) {
-      // Full-screen pointer mode (virtual trackpad): never jump cursor on pan start.
-      ffi.cursorModel.ensureCursorInitialized();
+      // Full-screen pointer mode: never reset or move cursor on pan start.
     } else {
       final offset = ffi.cursorModel.offset;
       final cursorX = offset.dx;
@@ -515,6 +520,10 @@ class _RawTouchGestureDetectorRegionState
     // In relative mouse mode, send delta directly without position tracking.
     if (inputModel.relativeMouseMode.value) {
       await inputModel.sendMobileRelativeMouseMove(d.delta.dx, d.delta.dy);
+    } else if (isPointerMode && inputModel.isRelativeMouseModeSupported) {
+      final speed = inputModel.androidCursorSpeed.value;
+      await inputModel.sendPointerModeRelativeMove(
+          d.delta.dx * speed, d.delta.dy * speed);
     } else {
       final delta = isPointerMode
           ? d.delta * inputModel.androidCursorSpeed.value

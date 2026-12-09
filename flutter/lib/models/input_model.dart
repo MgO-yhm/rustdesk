@@ -1537,6 +1537,27 @@ class InputModel {
         })));
   }
 
+  /// Send relative mouse movement for Android Pointer Mode (virtual trackpad).
+  /// Uses 'move_relative' so the cursor always moves from its current remote
+  /// position and never jumps or resets on taps.
+  Future<void> sendPointerModeRelativeMove(double dx, double dy) async {
+    if (!keyboardPerm || isViewOnly || isViewCamera) return;
+    _mobileDeltaRemainderX += dx;
+    _mobileDeltaRemainderY += dy;
+    final x = _mobileDeltaRemainderX.truncate();
+    final y = _mobileDeltaRemainderY.truncate();
+    _mobileDeltaRemainderX -= x;
+    _mobileDeltaRemainderY -= y;
+    if (x == 0 && y == 0) return;
+    await bind.sessionSendMouse(
+        sessionId: sessionId,
+        msg: json.encode(modify({
+          'type': 'move_relative',
+          'x': '$x',
+          'y': '$y',
+        })));
+  }
+
   /// Update the pointer lock center position based on current window frame.
   Future<void> updatePointerLockCenter({Offset? localCenter}) {
     return _relativeMouse.updatePointerLockCenter(localCenter: localCenter);
