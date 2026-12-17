@@ -13,6 +13,7 @@ import '../../common.dart';
 import '../../common/formatter/id_formatter.dart';
 import '../../models/peer_model.dart';
 import '../../models/platform_model.dart';
+import '../../mobile/widgets/peer_preset_dialog.dart';
 import '../../desktop/widgets/material_mod_popup_menu.dart' as mod_menu;
 import '../../desktop/widgets/popup_menu.dart';
 import 'dart:math' as math;
@@ -597,6 +598,16 @@ abstract class BasePeerCard extends StatelessWidget {
     // menuItems.add(await _openNewConnInOptAction(peer.id));
     if (!isWeb) {
       menuItems.add(await _forceAlwaysRelayAction(peer.id));
+    }
+    if (isMobile) {
+      menuItems.add(MenuEntryButton<String>(
+        childBuilder: (TextStyle? style) =>
+            Text('画面与控制预设', style: style),
+        proc: () {
+          final key = PeerProfileManager.profileKeyForPeer(peer, tab);
+          showPeerPresetDialog(context, key, peer.getId());
+        },
+      ));
     }
     return menuItems;
   }
@@ -1571,6 +1582,8 @@ void connectInPeerTab(BuildContext context, Peer peer, PeerTabIndex tab,
     bool isRDP = false,
     bool isTerminal = false,
     String loginMethod = ''}) async {
+  PeerProfileManager.setActiveProfileForPeer(
+      peer.id, PeerProfileManager.profileKeyForPeer(peer, tab));
   var password = '';
   bool isSharedPassword = false;
   if (tab == PeerTabIndex.ab) {

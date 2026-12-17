@@ -25,6 +25,8 @@ import '../../models/shortcut_model.dart';
 import '../../utils/image.dart';
 import '../widgets/dialog.dart';
 import '../widgets/custom_scale_widget.dart';
+import '../widgets/floating_function_keypad.dart';
+import '../widgets/peer_preset_dialog.dart';
 
 final initText = '1' * 1024;
 
@@ -120,6 +122,7 @@ class _RemotePageState extends State<RemotePage> with WidgetsBindingObserver {
   final FocusNode _mobileFocusNode = FocusNode();
   final FocusNode _physicalFocusNode = FocusNode();
   var _showEdit = false; // use soft keyboard
+  var _showFloatingKeypad = false;
   static const _pointerCaptureChannel = MethodChannel('pointer_capture');
 
   void _setAndroidPointerCapture(bool enabled) {
@@ -150,6 +153,7 @@ class _RemotePageState extends State<RemotePage> with WidgetsBindingObserver {
     inputModel.desktopTakeoverMode.value = next;
     bind.mainSetLocalOption(
         key: _kOptDesktopTakeoverMode, value: next ? 'Y' : 'N');
+    PeerProfileManager.updateActive(widget.id, (p) => p.desktopTakeover = next);
     if (next) {
       if (_showEdit) {
         setState(() => _showEdit = false);
@@ -259,10 +263,67 @@ class _RemotePageState extends State<RemotePage> with WidgetsBindingObserver {
         registerToolbarShortcuts(context, widget.id, gFFI);
         _syncAndroidPointerCapture();
         if (isAndroid) {
-          if (bind.mainGetLocalOption(key: _kOptLockCanvas) == 'Y') {
+          final peerPreset = PeerProfileManager.load(
+              PeerProfileManager.getActiveProfileKey(widget.id));
+
+          // Ensure remote audio is enabled unless explicitly muted in preset
+          final wantMute = peerPreset.muteAudio ?? false;
+          final curMute = bind.sessionGetToggleOptionSync(
+              sessionId: gFFI.sessionId, arg: 'disable-audio');
+          if (curMute != wantMute) {
+            bind.sessionToggleOption(
+                sessionId: gFFI.sessionId, value: 'disable-audio');
+          }
+
+          if (peerPreset.viewStyle.isNotEmpty) {
+            bind.sessionSetViewStyle(
+                sessionId: gFFI.sessionId, value: peerPreset.viewStyle);
+            gFFI.canvasModel.updateViewStyle();
+          }
+          if (peerPreset.imageQuality.isNotEmpty) {
+            bind.sessionSetImageQuality(
+                sessionId: gFFI.sessionId, value: peerPreset.imageQuality);
+          }
+          if (peerPreset.codec.isNotEmpty) {
+            bind
+                .sessionPeerOption(
+                    sessionId: gFFI.sessionId,
+                    name: kOptionCodecPreference,
+                    value: peerPreset.codec)
+                .then((_) =>
+                    bind.sessionChangePreferCodec(sessionId: gFFI.sessionId));
+          }
+          if (peerPreset.showRemoteCursor != null) {
+            final curCursor = bind.sessionGetToggleOptionSync(
+                sessionId: gFFI.sessionId, arg: 'show-remote-cursor');
+            if (curCursor != peerPreset.showRemoteCursor) {
+              bind.sessionToggleOption(
+                  sessionId: gFFI.sessionId, value: 'show-remote-cursor');
+              ShowRemoteCursorState.find(widget.id).value =
+                  peerPreset.showRemoteCursor!;
+            }
+          }
+
+          if (peerPreset.inputMode == 'pointer') {
+            gFFI.ffiModel
+                .setTouchAndPointerMode(touchMode: false, pointerMode: true);
+          } else if (peerPreset.inputMode == 'touch') {
+            gFFI.ffiModel
+                .setTouchAndPointerMode(touchMode: true, pointerMode: false);
+          } else if (peerPreset.inputMode == 'mouse') {
+            gFFI.ffiModel
+                .setTouchAndPointerMode(touchMode: false, pointerMode: false);
+          }
+
+          final wantLock = peerPreset.lockCanvas ??
+              (bind.mainGetLocalOption(key: _kOptLockCanvas) == 'Y');
+          if (wantLock) {
             gFFI.canvasModel.setLocked(true);
           }
-          if (bind.mainGetLocalOption(key: _kOptDesktopTakeoverMode) == 'Y' &&
+
+          final wantTakeover = peerPreset.desktopTakeover ??
+              (bind.mainGetLocalOption(key: _kOptDesktopTakeoverMode) == 'Y');
+          if (wantTakeover &&
               !gFFI.ffiModel.viewOnly &&
               gFFI.ffiModel.keyboard) {
             Timer(const Duration(milliseconds: 250), () {
@@ -271,8 +332,11 @@ class _RemotePageState extends State<RemotePage> with WidgetsBindingObserver {
               }
             });
           }
+
+          final wantVirtualOnly =
+              peerPreset.virtualDisplayOnly ?? isAutoVirtualDisplayOnlyEnabled();
           bool triggeredVirtualOnly = false;
-          if (isAutoVirtualDisplayOnlyEnabled() &&
+          if (wantVirtualOnly &&
               !gFFI.ffiModel.viewOnly &&
               gFFI.ffiModel.pi.features.privacyMode &&
               supportsVirtualDisplayOnly(gFFI) &&
@@ -291,7 +355,18 @@ class _RemotePageState extends State<RemotePage> with WidgetsBindingObserver {
               }
             });
           }
-          if (isAutoFollowClientResolutionEnabled()) {
+
+          final presetW = peerPreset.resWidth;
+          final presetH = peerPreset.resHeight;
+          if (presetW != null && presetH != null) {
+            Timer(Duration(milliseconds: triggeredVirtualOnly ? 2800 : 350),
+                () {
+              if (mounted && !gFFI.closed) {
+                applyFollowClientResolution(gFFI,
+                    width: presetW, height: presetH, autoMode: true);
+              }
+            });
+          } else if (isAutoFollowClientResolutionEnabled()) {
             Timer(Duration(milliseconds: triggeredVirtualOnly ? 2800 : 350),
                 () {
               if (mounted && !gFFI.closed) {
@@ -369,9 +444,24 @@ class _RemotePageState extends State<RemotePage> with WidgetsBindingObserver {
     if (state == AppLifecycleState.resumed) {
       trySyncClipboard();
       _syncAndroidPointerCapture();
+      if (isAndroid && !_showEdit) {
+        SystemChrome.setEnabledSystemUIMode(SystemUiMode.manual, overlays: []);
+      }
     } else if (state == AppLifecycleState.paused ||
         state == AppLifecycleState.inactive) {
       _setAndroidPointerCapture(false);
+    }
+  }
+
+  @override
+  void didChangeMetrics() {
+    super.didChangeMetrics();
+    if (isAndroid && !_showEdit && mounted) {
+      Future.delayed(const Duration(milliseconds: 120), () {
+        if (mounted && !_showEdit) {
+          SystemChrome.setEnabledSystemUIMode(SystemUiMode.manual, overlays: []);
+        }
+      });
     }
   }
 
@@ -585,6 +675,22 @@ class _RemotePageState extends State<RemotePage> with WidgetsBindingObserver {
   }
 
   void openKeyboard() {
+    if (isAndroid) {
+      setState(() {
+        _showFloatingKeypad = !_showFloatingKeypad;
+        if (_showFloatingKeypad && _showEdit) {
+          _showEdit = false;
+          gFFI.invokeMethod("enable_soft_keyboard", false);
+          _mobileFocusNode.unfocus();
+          _physicalFocusNode.requestFocus();
+        }
+      });
+      return;
+    }
+    _openSystemKeyboard();
+  }
+
+  void _openSystemKeyboard() {
     final allowWaylandKeyboard =
         mainGetPeerBoolOptionSync(widget.id, kPeerOptionAllowWaylandKeyboard);
     if (shouldShowWaylandKeyboardPrompt(
@@ -1038,6 +1144,18 @@ class _RemotePageState extends State<RemotePage> with WidgetsBindingObserver {
               ffi: gFFI,
             ));
           }
+          if (isAndroid && _showFloatingKeypad) {
+            paints.add(FloatingFunctionKeypad(
+              ffi: gFFI,
+              onClose: () {
+                setState(() => _showFloatingKeypad = false);
+              },
+              onOpenSystemKeyboard: () {
+                setState(() => _showFloatingKeypad = false);
+                _openSystemKeyboard();
+              },
+            ));
+          }
           return paints;
         }()));
   }
@@ -1229,6 +1347,12 @@ class _RemotePageState extends State<RemotePage> with WidgetsBindingObserver {
               onPointerModeChange: (touchMode, pointerMode) {
                 gFFI.ffiModel.setTouchAndPointerMode(
                     touchMode: touchMode, pointerMode: pointerMode);
+                if (isAndroid) {
+                  PeerProfileManager.updateActive(widget.id, (p) {
+                    p.inputMode =
+                        touchMode ? 'touch' : (pointerMode ? 'pointer' : 'mouse');
+                  });
+                }
               },
               virtualMouseMode: gFFI.ffiModel.virtualMouseMode,
               inputModel: gFFI.inputModel,
@@ -1679,6 +1803,8 @@ void showOptions(
               if (isAndroid) {
                 bind.mainSetLocalOption(
                     key: 'lock-canvas', value: locked ? 'Y' : 'N');
+                PeerProfileManager.updateActive(
+                    id, (p) => p.lockCanvas = locked);
               }
             }));
   }
@@ -1943,6 +2069,8 @@ TTextMenu? getVirtualDisplayMenu(FFI ffi, String id) {
                           bind.mainSetLocalOption(
                               key: _kOptAutoVirtualDisplayOnly,
                               value: v ? 'Y' : 'N');
+                          PeerProfileManager.updateActive(
+                              id, (p) => p.virtualDisplayOnly = v);
                         },
                       )),
                 ],
@@ -2056,6 +2184,12 @@ Future<void> applyFollowClientResolution(
     width: sendW,
     height: sendH,
   );
+  if (isAndroid && !autoMode) {
+    PeerProfileManager.updateActive(ffi.id, (p) {
+      p.resWidth = sendW;
+      p.resHeight = sendH;
+    });
+  }
 
   if (!autoMode) {
     showToast('已切换分辨率为 ${sendW}x${sendH}');

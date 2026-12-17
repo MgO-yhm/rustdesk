@@ -1,3 +1,4 @@
+import 'dart:async';
 import 'dart:convert';
 import 'dart:math';
 
@@ -100,6 +101,18 @@ class _RawTouchGestureDetectorRegionState
   Offset? _twoTouchLastCenter;
   String _twoTouchAction = 'none'; // 'none' | 'scale' | 'scroll'
   double _twoTouchScrollAccum = 0.0;
+  int _twoTouchDownMs = 0;
+  bool _twoTouchMoved = false;
+
+  // Dedicated state machine for full-screen Pointer Mode (never jumps/resets cursor)
+  int? _ptrActiveId;
+  Offset _ptrDownPos = Offset.zero;
+  int _ptrDownMs = 0;
+  bool _ptrMoved = false;
+  bool _ptrHoldReady = false;
+  bool _ptrDragging = false;
+  bool _ptrMultiTouchSeen = false;
+  Timer? _ptrHoldTimer;
 
   // Workaround tap down event when two fingers are used to scale(mobile)
   TapDownDetails? _lastTapDownDetails;
@@ -126,18 +139,65 @@ class _RawTouchGestureDetectorRegionState
   SessionID get sessionId => ffi.sessionId;
   bool get canvasLocked => isMobile && ffi.canvasModel.locked;
 
+  @override
+  void dispose() {
+    _ptrHoldTimer?.cancel();
+    super.dispose();
+  }
+
   void _resetTwoTouchTracker() {
     _twoTouchInitialDist = null;
     _twoTouchInitialCenter = null;
     _twoTouchLastCenter = null;
     _twoTouchAction = 'none';
     _twoTouchScrollAccum = 0.0;
+    _twoTouchDownMs = 0;
+    _twoTouchMoved = false;
+  }
+
+  void _cancelPtrHoldTimer() {
+    _ptrHoldTimer?.cancel();
+    _ptrHoldTimer = null;
+  }
+
+  void _movePointerByDelta(Offset localDelta) {
+    final rect = ffi.ffiModel.rect;
+    if (rect == null) return;
+    ffi.cursorModel.ensureCursorInitialized();
+    final scale = ffi.canvasModel.scale;
+    final speed = inputModel.androidCursorSpeed.value;
+    final dx = localDelta.dx * speed / (scale > 0 ? scale : 1.0);
+    final dy = localDelta.dy * speed / (scale > 0 ? scale : 1.0);
+    if (dx == 0 && dy == 0) return;
+    final cur = ffi.cursorModel.offset;
+    final nx = (cur.dx + dx)
+        .clamp(rect.left, max(rect.left, rect.right - 1))
+        .toDouble();
+    final ny = (cur.dy + dy)
+        .clamp(rect.top, max(rect.top, rect.bottom - 1))
+        .toDouble();
+    ffi.cursorModel.setLocalRemotePos(nx, ny);
+    inputModel.moveMouse(nx, ny);
+  }
+
+  void _tapAtCurrentPointer(MouseButtons button) async {
+    ffi.cursorModel.ensureCursorInitialized();
+    final cur = ffi.cursorModel.offset;
+    await inputModel.moveMouse(cur.dx, cur.dy);
+    await inputModel.tap(button);
   }
 
   void _onRawTouchDown(PointerDownEvent e) {
     if (!isMobile || e.kind != PointerDeviceKind.touch) return;
     _touchPointers[e.pointer] = e.localPosition;
     if (_touchPointers.length == 2) {
+      _ptrMultiTouchSeen = true;
+      _cancelPtrHoldTimer();
+      if (_ptrDragging) {
+        _ptrDragging = false;
+        inputModel.sendMouse('up', MouseButtons.left);
+      }
+      _ptrActiveId = null;
       final pts = _touchPointers.values.toList();
       _twoTouchInitialDist = (pts[0] - pts[1]).distance;
       final center = (pts[0] + pts[1]) / 2.0;
@@ -145,8 +205,32 @@ class _RawTouchGestureDetectorRegionState
       _twoTouchLastCenter = center;
       _twoTouchAction = 'none';
       _twoTouchScrollAccum = 0.0;
-    } else if (_touchPointers.length != 2) {
+      _twoTouchDownMs = DateTime.now().millisecondsSinceEpoch;
+      _twoTouchMoved = false;
+      return;
+    } else if (_touchPointers.length > 2) {
+      _ptrMultiTouchSeen = true;
+      _cancelPtrHoldTimer();
+      _ptrActiveId = null;
       _resetTwoTouchTracker();
+      return;
+    }
+
+    // Single finger down in Pointer Mode
+    if (isPointerMode && _touchPointers.length == 1) {
+      _ptrMultiTouchSeen = false;
+      _ptrActiveId = e.pointer;
+      _ptrDownPos = e.localPosition;
+      _ptrDownMs = DateTime.now().millisecondsSinceEpoch;
+      _ptrMoved = false;
+      _ptrHoldReady = false;
+      _ptrDragging = false;
+      _cancelPtrHoldTimer();
+      _ptrHoldTimer = Timer(const Duration(milliseconds: 300), () {
+        if (mounted && _ptrActiveId == e.pointer && !_ptrMoved) {
+          _ptrHoldReady = true;
+        }
+      });
     }
   }
 
@@ -154,6 +238,25 @@ class _RawTouchGestureDetectorRegionState
     if (!isMobile || e.kind != PointerDeviceKind.touch) return;
     if (!_touchPointers.containsKey(e.pointer)) return;
     _touchPointers[e.pointer] = e.localPosition;
+
+    if (_touchPointers.length == 1 && isPointerMode && _ptrActiveId == e.pointer) {
+      if (!_ptrMoved && (e.localPosition - _ptrDownPos).distance > 8.0) {
+        _ptrMoved = true;
+        _cancelPtrHoldTimer();
+        if (_ptrHoldReady && !_ptrDragging) {
+          _ptrDragging = true;
+          ffi.cursorModel.ensureCursorInitialized();
+          final cur = ffi.cursorModel.offset;
+          inputModel.moveMouse(cur.dx, cur.dy);
+          inputModel.sendMouse('down', MouseButtons.left);
+        }
+      }
+      if (_ptrMoved) {
+        _movePointerByDelta(e.localDelta);
+      }
+      return;
+    }
+
     if (_touchPointers.length != 2) return;
 
     final pts = _touchPointers.values.toList();
@@ -163,8 +266,12 @@ class _RawTouchGestureDetectorRegionState
     final initCenter = _twoTouchInitialCenter ?? center;
     final lastCenter = _twoTouchLastCenter ?? center;
 
+    final ratio = initDist > 1.0 ? dist / initDist : 1.0;
+    if ((center - initCenter).distance > 12.0 || (ratio - 1.0).abs() > 0.14) {
+      _twoTouchMoved = true;
+    }
+
     if (_twoTouchAction == 'none') {
-      final ratio = initDist > 1.0 ? dist / initDist : 1.0;
       if ((ratio - 1.0).abs() > 0.16) {
         _twoTouchAction = 'scale';
       } else if ((center - initCenter).distance > 12.0 &&
@@ -193,10 +300,43 @@ class _RawTouchGestureDetectorRegionState
     _twoTouchLastCenter = center;
   }
 
-  void _onRawTouchUpOrCancel(int pointer) {
+  void _onRawTouchUpOrCancel(int pointer, {required bool isCancel}) {
+    final wasTwo = _touchPointers.length == 2;
+    final twoDownMs = _twoTouchDownMs;
+    final twoMoved = _twoTouchMoved;
+
     if (_touchPointers.remove(pointer) != null) {
+      if (isPointerMode &&
+          !isCancel &&
+          wasTwo &&
+          !twoMoved &&
+          (DateTime.now().millisecondsSinceEpoch - twoDownMs) < 300) {
+        _tapAtCurrentPointer(MouseButtons.right);
+      }
+
+      if (isPointerMode && _ptrActiveId == pointer) {
+        _cancelPtrHoldTimer();
+        if (_ptrDragging) {
+          _ptrDragging = false;
+          inputModel.sendMouse('up', MouseButtons.left);
+        } else if (!isCancel && !_ptrMultiTouchSeen && !_ptrMoved) {
+          final elapsed = DateTime.now().millisecondsSinceEpoch - _ptrDownMs;
+          if (_ptrHoldReady || elapsed >= 380) {
+            _tapAtCurrentPointer(MouseButtons.right);
+          } else {
+            _tapAtCurrentPointer(MouseButtons.left);
+          }
+        }
+        _ptrActiveId = null;
+        _ptrHoldReady = false;
+        _ptrMoved = false;
+      }
+
       if (_touchPointers.length != 2) {
         _resetTwoTouchTracker();
+      }
+      if (_touchPointers.isEmpty) {
+        _ptrMultiTouchSeen = false;
       }
     }
   }
@@ -207,8 +347,8 @@ class _RawTouchGestureDetectorRegionState
       behavior: HitTestBehavior.translucent,
       onPointerDown: _onRawTouchDown,
       onPointerMove: _onRawTouchMove,
-      onPointerUp: (e) => _onRawTouchUpOrCancel(e.pointer),
-      onPointerCancel: (e) => _onRawTouchUpOrCancel(e.pointer),
+      onPointerUp: (e) => _onRawTouchUpOrCancel(e.pointer, isCancel: false),
+      onPointerCancel: (e) => _onRawTouchUpOrCancel(e.pointer, isCancel: true),
       child: RawGestureDetector(
         child: widget.child,
         gestures: makeGestures(context),
@@ -229,6 +369,7 @@ class _RawTouchGestureDetectorRegionState
   }
 
   onTapDown(TapDownDetails d) async {
+    if (isPointerMode) return;
     lastDeviceKind = d.kind;
     _lastTapDownGlobalPosition = d.globalPosition;
     if (isNotTouchBasedDevice()) {
@@ -244,6 +385,7 @@ class _RawTouchGestureDetectorRegionState
   }
 
   onTapUp(TapUpDetails d) async {
+    if (isPointerMode) return;
     final TapDownDetails? lastTapDownDetails = _lastTapDownDetails;
     _lastTapDownDetails = null;
     if (isNotTouchBasedDevice()) {
@@ -267,6 +409,7 @@ class _RawTouchGestureDetectorRegionState
   }
 
   onTap() async {
+    if (isPointerMode) return;
     if (isNotTouchBasedDevice()) {
       return;
     }
@@ -287,6 +430,7 @@ class _RawTouchGestureDetectorRegionState
   }
 
   onDoubleTapDown(TapDownDetails d) async {
+    if (isPointerMode) return;
     lastDeviceKind = d.kind;
     if (isNotTouchBasedDevice()) {
       return;
@@ -300,6 +444,7 @@ class _RawTouchGestureDetectorRegionState
   }
 
   onDoubleTap() async {
+    if (isPointerMode) return;
     if (isNotTouchBasedDevice()) {
       return;
     }
@@ -321,6 +466,7 @@ class _RawTouchGestureDetectorRegionState
   }
 
   onLongPressDown(LongPressDownDetails d) async {
+    if (isPointerMode) return;
     lastDeviceKind = d.kind;
     if (isNotTouchBasedDevice()) {
       return;
@@ -343,6 +489,7 @@ class _RawTouchGestureDetectorRegionState
   }
 
   onLongPressUp() async {
+    if (isPointerMode) return;
     if (isNotTouchBasedDevice()) {
       return;
     }
@@ -353,6 +500,7 @@ class _RawTouchGestureDetectorRegionState
 
   // for mobiles
   onLongPress() async {
+    if (isPointerMode) return;
     if (isNotTouchBasedDevice()) {
       return;
     }
@@ -389,6 +537,7 @@ class _RawTouchGestureDetectorRegionState
   }
 
   onDoubleFinerTapDown(TapDownDetails d) async {
+    if (isPointerMode) return;
     lastDeviceKind = d.kind;
     if (isNotTouchBasedDevice()) {
       return;
@@ -398,6 +547,7 @@ class _RawTouchGestureDetectorRegionState
   }
 
   onDoubleFinerTap(TapDownDetails d) async {
+    if (isPointerMode) return;
     lastDeviceKind = d.kind;
     if (isNotTouchBasedDevice()) {
       return;
@@ -414,6 +564,7 @@ class _RawTouchGestureDetectorRegionState
   }
 
   onHoldDragStart(DragStartDetails d) async {
+    if (isPointerMode) return;
     lastDeviceKind = d.kind;
     if (isNotTouchBasedDevice()) {
       return;
@@ -425,6 +576,7 @@ class _RawTouchGestureDetectorRegionState
   }
 
   onHoldDragUpdate(DragUpdateDetails d) async {
+    if (isPointerMode) return;
     if (isNotTouchBasedDevice()) {
       return;
     }
@@ -453,6 +605,7 @@ class _RawTouchGestureDetectorRegionState
   }
 
   onOneFingerPanStart(BuildContext context, DragStartDetails d) async {
+    if (isPointerMode) return;
     final TapDownDetails? lastTapDownDetails = _lastTapDownDetails;
     _lastTapDownDetails = null;
     lastDeviceKind = d.kind ?? lastDeviceKind;
@@ -507,6 +660,7 @@ class _RawTouchGestureDetectorRegionState
   }
 
   onOneFingerPanUpdate(DragUpdateDetails d) async {
+    if (isPointerMode) return;
     if (isNotTouchBasedDevice()) {
       return;
     }
@@ -533,6 +687,7 @@ class _RawTouchGestureDetectorRegionState
   }
 
   onOneFingerPanEnd(DragEndDetails d) async {
+    if (isPointerMode) return;
     _touchModePanStarted = false;
     if (isNotTouchBasedDevice()) {
       return;
