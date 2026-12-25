@@ -95,7 +95,7 @@ class _FloatingFunctionKeypadState extends State<FloatingFunctionKeypad> {
     if (!_positioned) {
       _positioned = true;
       _dx = (screenW - panelW) / 2.0;
-      _dy = (screenH - 175.0).clamp(24.0, screenH - 150.0);
+      _dy = 28.0;
     }
 
     final clampedX =

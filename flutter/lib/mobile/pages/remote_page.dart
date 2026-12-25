@@ -76,7 +76,8 @@ class RemotePage extends StatefulWidget {
       this.loginMethod = '',
       this.password,
       this.isSharedPassword,
-      this.forceRelay})
+      this.forceRelay,
+      this.inputOnlyMode = false})
       : super(key: key);
 
   final String id;
@@ -84,6 +85,7 @@ class RemotePage extends StatefulWidget {
   final String? password;
   final bool? isSharedPassword;
   final bool? forceRelay;
+  final bool inputOnlyMode;
 
   @override
   State<RemotePage> createState() => _RemotePageState(id);
@@ -262,7 +264,27 @@ class _RemotePageState extends State<RemotePage> with WidgetsBindingObserver {
         _registerMobileChatShortcut();
         registerToolbarShortcuts(context, widget.id, gFFI);
         _syncAndroidPointerCapture();
-        if (isAndroid) {
+        if (isAndroid && widget.inputOnlyMode) {
+          final curMute = bind.sessionGetToggleOptionSync(
+              sessionId: gFFI.sessionId, arg: 'disable-audio');
+          if (!curMute) {
+            bind.sessionToggleOption(
+                sessionId: gFFI.sessionId, value: 'disable-audio');
+          }
+          bind.sessionSetCustomFps(sessionId: gFFI.sessionId, fps: 1);
+          bind.sessionSetCustomImageQuality(
+              sessionId: gFFI.sessionId, value: 1);
+          gFFI.ffiModel
+              .setTouchAndPointerMode(touchMode: false, pointerMode: true);
+          if (!gFFI.ffiModel.viewOnly && gFFI.ffiModel.keyboard) {
+            Timer(const Duration(milliseconds: 250), () {
+              if (mounted && !gFFI.closed) {
+                _toggleDesktopTakeover(true, true);
+              }
+            });
+          }
+          showToast('纯输入接管模式已就绪（无画面低耗）');
+        } else if (isAndroid) {
           final peerPreset = PeerProfileManager.load(
               PeerProfileManager.getActiveProfileKey(widget.id));
 
@@ -674,15 +696,16 @@ class _RemotePageState extends State<RemotePage> with WidgetsBindingObserver {
 
   void openKeyboard() {
     if (isAndroid) {
-      setState(() {
-        _showFloatingKeypad = !_showFloatingKeypad;
-        if (_showFloatingKeypad && _showEdit) {
-          _showEdit = false;
-          gFFI.invokeMethod("enable_soft_keyboard", false);
-          _mobileFocusNode.unfocus();
-          _physicalFocusNode.requestFocus();
-        }
-      });
+      if (_showFloatingKeypad) {
+        setState(() => _showFloatingKeypad = false);
+        _openSystemKeyboard();
+        return;
+      }
+      if (_showEdit) {
+        _disableAndroidSoftKeyboard();
+        return;
+      }
+      _openSystemKeyboard();
       return;
     }
     _openSystemKeyboard();
@@ -1074,12 +1097,51 @@ class _RemotePageState extends State<RemotePage> with WidgetsBindingObserver {
       !gFFI.canvasModel.cursorEmbedded &&
       !(isAndroid && _isRemoteVirtualDisplayActive);
 
+  Widget _buildInputOnlyCanvas() {
+    return Positioned.fill(
+      child: Container(
+        color: const Color(0xFF0E1014),
+        child: Center(
+          child: Column(
+            mainAxisSize: MainAxisSize.min,
+            children: [
+              Icon(
+                Icons.touch_app_outlined,
+                size: 52,
+                color: Colors.white.withOpacity(0.28),
+              ),
+              const SizedBox(height: 12),
+              Text(
+                '纯输入接管模式',
+                style: TextStyle(
+                  color: Colors.white.withOpacity(0.75),
+                  fontSize: 16,
+                  fontWeight: FontWeight.w600,
+                ),
+              ),
+              const SizedBox(height: 6),
+              Text(
+                '无画面低耗 · 全屏滑动控制指针 · 双指滚动 · 底部岛可切键盘',
+                style: TextStyle(
+                  color: Colors.white.withOpacity(0.45),
+                  fontSize: 12,
+                ),
+              ),
+            ],
+          ),
+        ),
+      ),
+    );
+  }
+
   Widget getBodyForMobile() {
     return Container(
         color: MyTheme.canvasColor,
         child: Stack(children: () {
           final paints = [
-            ImagePaint(ffiModel: gFFI.ffiModel),
+            widget.inputOnlyMode
+                ? _buildInputOnlyCanvas()
+                : ImagePaint(ffiModel: gFFI.ffiModel),
             Positioned(
               top: 10,
               right: 10,
@@ -1128,7 +1190,7 @@ class _RemotePageState extends State<RemotePage> with WidgetsBindingObserver {
           paints.add(Obx(() {
             // React to virtual-display privacy mode transitions to avoid dual cursor ghosting.
             final _ = PrivacyModeState.find(widget.id).value;
-            return showCursorPaint
+            return (!widget.inputOnlyMode && showCursorPaint)
                 ? CursorPaint(widget.id)
                 : const SizedBox.shrink();
           }));
@@ -1139,6 +1201,46 @@ class _RemotePageState extends State<RemotePage> with WidgetsBindingObserver {
           } else {
             paints.add(FloatingMouseWidgets(
               ffi: gFFI,
+            ));
+          }
+          if (isAndroid && _showEdit && !_showFloatingKeypad) {
+            paints.add(Positioned(
+              top: 28,
+              left: 0,
+              right: 0,
+              child: Center(
+                child: Material(
+                  color: const Color(0xCC181B22),
+                  borderRadius: BorderRadius.circular(20),
+                  elevation: 4,
+                  child: InkWell(
+                    borderRadius: BorderRadius.circular(20),
+                    onTap: () {
+                      _disableAndroidSoftKeyboard();
+                      setState(() => _showFloatingKeypad = true);
+                    },
+                    child: Padding(
+                      padding: const EdgeInsets.symmetric(
+                          horizontal: 14, vertical: 7),
+                      child: Row(
+                        mainAxisSize: MainAxisSize.min,
+                        children: const [
+                          Icon(Icons.tune, size: 15, color: Colors.white70),
+                          SizedBox(width: 6),
+                          Text(
+                            '切至悬浮功能键盘',
+                            style: TextStyle(
+                              color: Colors.white,
+                              fontSize: 12,
+                              fontWeight: FontWeight.w500,
+                            ),
+                          ),
+                        ],
+                      ),
+                    ),
+                  ),
+                ),
+              ),
             ));
           }
           if (isAndroid && _showFloatingKeypad) {
@@ -1951,6 +2053,24 @@ void showOptions(
       ));
     }
     final virtualDisplayMenu = getVirtualDisplayMenu(gFFI, id);
+    if (isAndroid &&
+        gFFI.ffiModel.keyboard &&
+        supportsVirtualDisplayOnly(gFFI)) {
+      popupDialogMenus.add(ListTile(
+        contentPadding: EdgeInsets.zero,
+        visualDensity: VisualDensity.compact,
+        leading: const Icon(Icons.link_off, size: 20),
+        title: const Text('断开其他端并接管虚拟屏'),
+        subtitle: const Text(
+          '当设备被其他端虚拟屏占用无法控制时使用',
+          style: TextStyle(fontSize: 12),
+        ),
+        onTap: () {
+          close();
+          takeOverVirtualDisplayFromOther(gFFI, id);
+        },
+      ));
+    }
     if (virtualDisplayMenu != null) {
       popupDialogMenus.add(ListTile(
         contentPadding: EdgeInsets.zero,
@@ -2070,6 +2190,20 @@ TTextMenu? getVirtualDisplayMenu(FFI ffi, String id) {
                               id, (p) => p.virtualDisplayOnly = v);
                         },
                       )),
+                  const SizedBox(height: 4),
+                  SizedBox(
+                    width: double.infinity,
+                    child: OutlinedButton.icon(
+                      icon: const Icon(Icons.link_off, size: 16),
+                      label: const Text('断开其他端并接管虚拟屏'),
+                      onPressed: canToggleVirtualOnly
+                          ? () {
+                              close();
+                              takeOverVirtualDisplayFromOther(ffi, id);
+                            }
+                          : null,
+                    ),
+                  ),
                 ],
               )
             : const SizedBox.shrink();
@@ -2148,6 +2282,36 @@ void saveLastResolution(int w, int h) {
   );
 }
 
+Future<void> takeOverVirtualDisplayFromOther(FFI ffi, String id) async {
+  if (ffi.closed) return;
+  showToast('正在释放其他端虚拟屏占用并接管...');
+  togglePrivacyModeTime = DateTime.now();
+  await bind.sessionTogglePrivacyMode(
+    sessionId: ffi.sessionId,
+    implKey: kPrivacyModeImplVirtualDisplay,
+    on: false,
+  );
+  await Future.delayed(const Duration(milliseconds: 900));
+  if (ffi.closed) return;
+  togglePrivacyModeTime = DateTime.now();
+  await bind.sessionTogglePrivacyMode(
+    sessionId: ffi.sessionId,
+    implKey: kPrivacyModeImplVirtualDisplay,
+    on: true,
+  );
+  showToast('已接管虚拟显示器，正在恢复分辨率...');
+  await Future.delayed(const Duration(milliseconds: 2400));
+  if (ffi.closed) return;
+  final preset = PeerProfileManager.load(
+      PeerProfileManager.getActiveProfileKey(id));
+  if (preset.resWidth != null && preset.resHeight != null) {
+    await applyFollowClientResolution(ffi,
+        width: preset.resWidth, height: preset.resHeight, autoMode: true);
+  } else if (isAutoFollowClientResolutionEnabled()) {
+    await applyFollowClientResolution(ffi, autoMode: true);
+  }
+}
+
 Future<void> applyFollowClientResolution(
   FFI ffi, {
   int? width,
@@ -2175,9 +2339,25 @@ Future<void> applyFollowClientResolution(
     return;
   }
 
+  final isVirtualActive = display.isVirtualDisplayResolution ||
+      PrivacyModeState.find(ffi.id).value == kPrivacyModeImplVirtualDisplay;
+  if (!autoMode &&
+      !isVirtualActive &&
+      supportsVirtualDisplayOnly(ffi) &&
+      ffi.ffiModel.pi.features.privacyMode) {
+    showToast('正在激活虚拟显示器并应用 ${sendW}x${sendH}...');
+    await bind.sessionTogglePrivacyMode(
+      sessionId: ffi.sessionId,
+      implKey: kPrivacyModeImplVirtualDisplay,
+      on: true,
+    );
+    await Future.delayed(const Duration(milliseconds: 2200));
+    if (ffi.closed) return;
+  }
+
   await bind.sessionChangeResolution(
     sessionId: ffi.sessionId,
-    display: pi.currentDisplay,
+    display: ffi.ffiModel.pi.currentDisplay,
     width: sendW,
     height: sendH,
   );

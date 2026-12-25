@@ -602,6 +602,18 @@ abstract class BasePeerCard extends StatelessWidget {
     if (isMobile) {
       menuItems.add(MenuEntryButton<String>(
         childBuilder: (TextStyle? style) =>
+            Text('纯输入接管（无画面）', style: style),
+        proc: () {
+          connect(
+            context,
+            peer.id,
+            loginMethod: peer.loginName,
+            inputOnly: true,
+          );
+        },
+      ));
+      menuItems.add(MenuEntryButton<String>(
+        childBuilder: (TextStyle? style) =>
             Text('画面与控制预设', style: style),
         proc: () {
           final key = PeerProfileManager.profileKeyForPeer(peer, tab);
