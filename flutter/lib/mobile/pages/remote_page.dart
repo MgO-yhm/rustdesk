@@ -274,6 +274,13 @@ class _RemotePageState extends State<RemotePage> with WidgetsBindingObserver {
           bind.sessionSetCustomFps(sessionId: gFFI.sessionId, fps: 1);
           bind.sessionSetCustomImageQuality(
               sessionId: gFFI.sessionId, value: 1);
+          final curCursor = bind.sessionGetToggleOptionSync(
+              sessionId: gFFI.sessionId, arg: 'show-remote-cursor');
+          if (!curCursor) {
+            bind.sessionToggleOption(
+                sessionId: gFFI.sessionId, value: 'show-remote-cursor');
+            ShowRemoteCursorState.find(widget.id).value = true;
+          }
           gFFI.ffiModel
               .setTouchAndPointerMode(touchMode: false, pointerMode: true);
           if (!gFFI.ffiModel.viewOnly && gFFI.ffiModel.keyboard) {
@@ -1190,7 +1197,7 @@ class _RemotePageState extends State<RemotePage> with WidgetsBindingObserver {
           paints.add(Obx(() {
             // React to virtual-display privacy mode transitions to avoid dual cursor ghosting.
             final _ = PrivacyModeState.find(widget.id).value;
-            return (!widget.inputOnlyMode && showCursorPaint)
+            return (widget.inputOnlyMode || showCursorPaint)
                 ? CursorPaint(widget.id)
                 : const SizedBox.shrink();
           }));
