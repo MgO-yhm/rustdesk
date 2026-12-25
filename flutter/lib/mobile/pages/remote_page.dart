@@ -2321,7 +2321,7 @@ Future<void> applyFollowClientResolution(
   final ffiModel = ffi.ffiModel;
   final pi = ffiModel.pi;
   final display = pi.tryGetDisplayIfNotAllDisplay(display: pi.currentDisplay);
-  if (!ffiModel.keyboard || display == null) return;
+  if (!ffiModel.keyboard || pi.displays.isEmpty) return;
 
   int? sendW = width;
   int? sendH = height;
@@ -2332,14 +2332,14 @@ Future<void> applyFollowClientResolution(
     sendH = saved.$2;
   }
 
-  if (display.width == sendW && display.height == sendH) {
+  if (display != null && display.width == sendW && display.height == sendH) {
     if (!autoMode) {
       showToast('当前已是 ${sendW}x${sendH}');
     }
     return;
   }
 
-  final isVirtualActive = display.isVirtualDisplayResolution ||
+  final isVirtualActive = (display?.isVirtualDisplayResolution ?? false) ||
       PrivacyModeState.find(ffi.id).value == kPrivacyModeImplVirtualDisplay;
   if (!autoMode &&
       !isVirtualActive &&
@@ -2355,9 +2355,19 @@ Future<void> applyFollowClientResolution(
     if (ffi.closed) return;
   }
 
+  final latestPi = ffi.ffiModel.pi;
+  int targetDisplay = latestPi.currentDisplay;
+  if (targetDisplay == kAllDisplayValue ||
+      targetDisplay < 0 ||
+      targetDisplay >= latestPi.displays.length) {
+    final vIdx =
+        latestPi.displays.indexWhere((d) => d.isVirtualDisplayResolution);
+    targetDisplay = vIdx >= 0 ? vIdx : 0;
+  }
+
   await bind.sessionChangeResolution(
     sessionId: ffi.sessionId,
-    display: ffi.ffiModel.pi.currentDisplay,
+    display: targetDisplay,
     width: sendW,
     height: sendH,
   );
@@ -2379,15 +2389,18 @@ TTextMenu? getResolutionMenu(FFI ffi, String id) {
   final resolutions = pi.resolutions;
   final display = pi.tryGetDisplayIfNotAllDisplay(display: pi.currentDisplay);
 
-  final visible =
-      ffiModel.keyboard && display != null && (isAndroid || resolutions.length > 1);
+  final visible = ffiModel.keyboard &&
+      (isAndroid
+          ? pi.displays.isNotEmpty
+          : (display != null && resolutions.length > 1));
   if (!visible) return null;
 
   return TTextMenu(
     child: Text(translate("Resolution")),
     onPressed: () {
       ffi.dialogManager.show((setState, close, context) {
-        final currentRes = '${display.width}x${display.height}';
+        final currentRes =
+            display != null ? '${display.width}x${display.height}' : '';
         final children = <Widget>[];
         if (isAndroid) {
           final presets = [
