@@ -161,14 +161,32 @@ class _RawTouchGestureDetectorRegionState
   }
 
   void _movePointerByDelta(Offset localDelta) {
-    final rect = ffi.ffiModel.rect;
-    if (rect == null) return;
-    ffi.cursorModel.ensureCursorInitialized();
-    final scale = ffi.canvasModel.scale;
     final speed = inputModel.androidCursorSpeed.value;
+    final scale = ffi.canvasModel.scale;
     final dx = localDelta.dx * speed / (scale > 0 ? scale : 1.0);
     final dy = localDelta.dy * speed / (scale > 0 ? scale : 1.0);
     if (dx == 0 && dy == 0) return;
+
+    if (inputModel.isRelativeMouseModeSupported) {
+      inputModel.sendPointerModeRelativeMove(dx, dy);
+      final rect = ffi.ffiModel.rect;
+      if (rect != null) {
+        ffi.cursorModel.ensureCursorInitialized();
+        final cur = ffi.cursorModel.offset;
+        final nx = (cur.dx + dx)
+            .clamp(rect.left, max(rect.left, rect.right - 1))
+            .toDouble();
+        final ny = (cur.dy + dy)
+            .clamp(rect.top, max(rect.top, rect.bottom - 1))
+            .toDouble();
+        ffi.cursorModel.setLocalRemotePos(nx, ny);
+      }
+      return;
+    }
+
+    final rect = ffi.ffiModel.rect;
+    if (rect == null) return;
+    ffi.cursorModel.ensureCursorInitialized();
     final cur = ffi.cursorModel.offset;
     final nx = (cur.dx + dx)
         .clamp(rect.left, max(rect.left, rect.right - 1))
@@ -181,9 +199,11 @@ class _RawTouchGestureDetectorRegionState
   }
 
   void _tapAtCurrentPointer(MouseButtons button) async {
-    ffi.cursorModel.ensureCursorInitialized();
-    final cur = ffi.cursorModel.offset;
-    await inputModel.moveMouse(cur.dx, cur.dy);
+    if (!inputModel.isRelativeMouseModeSupported) {
+      ffi.cursorModel.ensureCursorInitialized();
+      final cur = ffi.cursorModel.offset;
+      await inputModel.moveMouse(cur.dx, cur.dy);
+    }
     await inputModel.tap(button);
   }
 
@@ -245,9 +265,11 @@ class _RawTouchGestureDetectorRegionState
         _cancelPtrHoldTimer();
         if (_ptrHoldReady && !_ptrDragging) {
           _ptrDragging = true;
-          ffi.cursorModel.ensureCursorInitialized();
-          final cur = ffi.cursorModel.offset;
-          inputModel.moveMouse(cur.dx, cur.dy);
+          if (!inputModel.isRelativeMouseModeSupported) {
+            ffi.cursorModel.ensureCursorInitialized();
+            final cur = ffi.cursorModel.offset;
+            inputModel.moveMouse(cur.dx, cur.dy);
+          }
           inputModel.sendMouse('down', MouseButtons.left);
         }
       }
